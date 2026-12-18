@@ -1,0 +1,6 @@
+{
+  "name": "TAVANA AI",
+  "description": "Cost-transparent Persian-first multi-model AI gateway, side-by-side comparison workbench, and metered developer API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

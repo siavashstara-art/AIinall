@@ -1,0 +1,784 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CurrencyUnit {
+  IRR_TOMAN
+}
+
+enum RoutingProfile {
+  ECONOMY
+  BALANCED
+  QUALITY
+}
+
+enum ApiKeyStatus {
+  ACTIVE
+  PAUSED
+  REVOKED
+}
+
+enum ProviderHealthStatus {
+  UNCONFIGURED
+  HEALTHY
+  DEGRADED
+  DOWN
+}
+
+enum LedgerAccountType {
+  USER_AVAILABLE
+  USER_RESERVED
+  PLATFORM_REVENUE
+  PLATFORM_TOPUP_CLEARING
+  PLATFORM_ADJUSTMENT
+}
+
+enum LedgerTransactionType {
+  TOPUP
+  RESERVE_HOLD
+  SETTLE_CHARGE
+  RELEASE_HOLD
+  RECONCILIATION_ADJUSTMENT
+}
+
+enum LedgerEntryDirection {
+  DEBIT
+  CREDIT
+}
+
+enum RequestChannel {
+  CHAT
+  COMPARE
+  DEVELOPER_API
+  VOICE
+  IMAGE_GEN
+  VIDEO_GEN
+  CODE_STUDIO
+}
+
+enum CodeStudioWorkspaceSource {
+  LOCAL
+  GITHUB
+}
+
+enum CodeStudioRunType {
+  AGENT_ANALYSIS
+  TECH_RESEARCH
+  SANDBOX_BUILD
+  SANDBOX_TEST
+  SANDBOX_LINT
+  SANDBOX_CMD
+}
+
+enum CodeStudioRunStatus {
+  SUCCEEDED
+  FAILED
+  BLOCKED
+  TIMED_OUT
+}
+
+enum MediaGenerationType {
+  IMAGE
+  VIDEO
+}
+
+enum MediaGenerationStatus {
+  RESERVED
+  SUCCEEDED
+  FAILED
+  INTERRUPTED_PENDING_RECONCILIATION
+  RECONCILED_CONSUMED
+  RECONCILED_RELEASED
+  EXPIRED
+}
+
+enum SubscriptionTierCode {
+  FREE
+  BASIC_GO
+  PLUS
+  PRO
+}
+
+enum VoiceQualityTier {
+  ECONOMY
+  STANDARD
+  HIGH
+}
+
+enum VoiceSessionStatus {
+  RESERVED
+  ACTIVE
+  SETTLED
+  INTERRUPTED_SETTLED
+  RELEASED
+  EXPIRED
+}
+
+enum RequestLifecycleState {
+  CREATED
+  VALIDATED
+  COST_ESTIMATED
+  FUNDS_RESERVED
+  PROVIDER_SUBMITTED
+  STREAMING
+  COMPLETED
+  SETTLED
+  FAILED
+  RELEASED
+  UNKNOWN_REQUIRES_RECONCILIATION
+}
+
+enum MeteringStatus {
+  EXACT
+  ESTIMATED
+  RECONCILED
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+enum AuditOutcome {
+  SUCCESS
+  DENIED
+  FAILURE
+}
+
+model User {
+  id              String        @id @default(uuid()) @db.Uuid
+  email           String        @unique
+  passwordHash    String        @map("password_hash")
+  displayName     String        @map("display_name")
+  locale          String        @default("fa")
+  isActive        Boolean       @default(true) @map("is_active")
+  emailVerifiedAt DateTime?     @map("email_verified_at") @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  sessions           Session[]
+  userRoles          UserRole[]
+  apiKeys            ApiKey[]
+  wallets            Wallet[]
+  requests           RequestRecord[]
+  usageRecords       UsageRecord[]
+  idempotencyRecords IdempotencyRecord[]
+  ledgerTransactions LedgerTransaction[]
+  auditLogs          AuditLog[]
+  subscription          UserSubscription?
+  voiceUsageRecords     VoiceUsageRecord[]
+  mediaGenerations      MediaGenerationRecord[]
+  subscriptionSnapshots SubscriptionEntitlementSnapshot[]
+  codeStudioWorkspaces  CodeStudioWorkspace[]
+  codeStudioRuns        CodeStudioRunRecord[]
+
+  @@index([isActive])
+  @@map("users")
+}
+
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  userAgent String?   @map("user_agent")
+  ipAddress String?   @map("ip_address")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("sessions")
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model UserRole {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  roleId     String   @map("role_id") @db.Uuid
+  assignedAt DateTime @default(now()) @map("assigned_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid()) @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model ApiKey {
+  id            String       @id @default(uuid()) @db.Uuid
+  userId        String       @map("user_id") @db.Uuid
+  name          String
+  keyPrefix     String       @map("key_prefix")
+  keyHash       String       @unique @map("key_hash")
+  status        ApiKeyStatus @default(ACTIVE)
+  rateLimitRpm  Int          @default(30) @map("rate_limit_rpm")
+  spendCapMinor BigInt       @map("spend_cap_minor")
+  spentMinor    BigInt       @default(0) @map("spent_minor")
+  currency      CurrencyUnit @default(IRR_TOMAN)
+  lastUsedAt    DateTime?    @map("last_used_at") @db.Timestamptz(3)
+  expiresAt     DateTime?    @map("expires_at") @db.Timestamptz(3)
+  revokedAt     DateTime?    @map("revoked_at") @db.Timestamptz(3)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requests     RequestRecord[]
+  usageRecords UsageRecord[]
+
+  @@index([userId, status])
+  @@map("api_keys")
+}
+
+model Provider {
+  id                String               @id @default(uuid()) @db.Uuid
+  code              String               @unique
+  displayName       String               @map("display_name")
+  baseUrl           String?              @map("base_url")
+  isEnabled         Boolean              @default(false) @map("is_enabled")
+  healthStatus      ProviderHealthStatus @default(UNCONFIGURED) @map("health_status")
+  lastHealthCheckAt DateTime?            @map("last_health_check_at") @db.Timestamptz(3)
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  providerModels ProviderModel[]
+
+  @@map("providers")
+}
+
+model Model {
+  id                String         @id @default(uuid()) @db.Uuid
+  code              String         @unique
+  displayName       String         @map("display_name")
+  routingProfile    RoutingProfile @map("routing_profile")
+  contextWindow     Int            @map("context_window")
+  supportsVision    Boolean        @default(false) @map("supports_vision")
+  supportsStreaming Boolean        @default(true) @map("supports_streaming")
+  isActive          Boolean        @default(true) @map("is_active")
+  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  providerModels  ProviderModel[]
+  pricingVersions PricingVersion[]
+  requests        RequestRecord[]
+  usageRecords    UsageRecord[]
+
+  @@index([routingProfile, isActive])
+  @@map("models")
+}
+
+model ProviderModel {
+  id              String   @id @default(uuid()) @db.Uuid
+  providerId      String   @map("provider_id") @db.Uuid
+  modelId         String   @map("model_id") @db.Uuid
+  upstreamModelId String   @map("upstream_model_id")
+  priority        Int      @default(100)
+  isEnabled       Boolean  @default(false) @map("is_enabled")
+  p50LatencyMs    Int?     @map("p50_latency_ms")
+  p95LatencyMs    Int?     @map("p95_latency_ms")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  model    Model    @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, modelId])
+  @@index([modelId, priority])
+  @@map("provider_models")
+}
+
+model PricingVersion {
+  id                    String       @id @default(uuid()) @db.Uuid
+  modelId               String       @map("model_id") @db.Uuid
+  version               Int
+  currency              CurrencyUnit @default(IRR_TOMAN)
+  inputPricePer1MMinor  BigInt       @map("input_price_per_1m_minor")
+  outputPricePer1MMinor BigInt       @map("output_price_per_1m_minor")
+  overheadPerReqMinor   BigInt       @default(0) @map("overhead_per_req_minor")
+  effectiveFrom         DateTime     @default(now()) @map("effective_from") @db.Timestamptz(3)
+  effectiveTo           DateTime?    @map("effective_to") @db.Timestamptz(3)
+  isActive              Boolean      @default(true) @map("is_active")
+  createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  model        Model           @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  requests     RequestRecord[]
+  usageRecords UsageRecord[]
+
+  @@unique([modelId, version])
+  @@index([modelId, isActive, effectiveFrom])
+  @@map("pricing_versions")
+}
+
+model Wallet {
+  id                   String       @id @default(uuid()) @db.Uuid
+  userId               String       @map("user_id") @db.Uuid
+  currency             CurrencyUnit @default(IRR_TOMAN)
+  availableMinor       BigInt       @default(0) @map("available_minor")
+  reservedMinor        BigInt       @default(0) @map("reserved_minor")
+  monthlySpendCapMinor BigInt?      @map("monthly_spend_cap_minor")
+  version              Int          @default(1)
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  ledgerAccounts LedgerAccount[]
+  requests       RequestRecord[]
+
+  @@unique([userId, currency])
+  @@map("wallets")
+}
+
+model LedgerAccount {
+  id          String            @id @default(uuid()) @db.Uuid
+  walletId    String?           @map("wallet_id") @db.Uuid
+  code        String            @unique
+  accountType LedgerAccountType @map("account_type")
+  currency    CurrencyUnit      @default(IRR_TOMAN)
+  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  wallet  Wallet?       @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  entries LedgerEntry[]
+
+  @@index([walletId, accountType])
+  @@map("ledger_accounts")
+}
+
+model LedgerTransaction {
+  id              String                @id @default(uuid()) @db.Uuid
+  idempotencyKey  String                @unique @map("idempotency_key")
+  transactionType LedgerTransactionType @map("transaction_type")
+  currency        CurrencyUnit          @default(IRR_TOMAN)
+  referenceType   String                @map("reference_type")
+  referenceId     String                @map("reference_id")
+  reason          String
+  requestRecordId String?               @map("request_record_id") @db.Uuid
+  createdByUserId String?               @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  requestRecord RequestRecord? @relation(fields: [requestRecordId], references: [id], onDelete: Restrict)
+  createdByUser User?          @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  entries       LedgerEntry[]
+
+  @@index([referenceType, referenceId])
+  @@index([requestRecordId])
+  @@index([createdAt])
+  @@map("ledger_transactions")
+}
+
+model LedgerEntry {
+  id            String               @id @default(uuid()) @db.Uuid
+  transactionId String               @map("transaction_id") @db.Uuid
+  accountId     String               @map("account_id") @db.Uuid
+  direction     LedgerEntryDirection
+  amountMinor   BigInt               @map("amount_minor")
+  currency      CurrencyUnit         @default(IRR_TOMAN)
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  transaction LedgerTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  account     LedgerAccount     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([transactionId])
+  @@index([accountId, createdAt])
+  @@map("ledger_entries")
+}
+
+model RequestRecord {
+  id                  String                @id @default(uuid()) @db.Uuid
+  userId              String                @map("user_id") @db.Uuid
+  walletId            String                @map("wallet_id") @db.Uuid
+  apiKeyId            String?               @map("api_key_id") @db.Uuid
+  modelId             String?               @map("model_id") @db.Uuid
+  pricingVersionId    String?               @map("pricing_version_id") @db.Uuid
+  idempotencyKey      String                @unique @map("idempotency_key")
+  correlationId       String                @map("correlation_id")
+  channel             RequestChannel
+  state               RequestLifecycleState @default(CREATED)
+  currency            CurrencyUnit          @default(IRR_TOMAN)
+  estimatedCostMinor  BigInt                @default(0) @map("estimated_cost_minor")
+  reservedAmountMinor BigInt                @default(0) @map("reserved_amount_minor")
+  settledAmountMinor  BigInt?               @map("settled_amount_minor")
+  releasedAmountMinor BigInt?               @map("released_amount_minor")
+  providerRequestId   String?               @map("provider_request_id")
+  errorCode           String?               @map("error_code")
+  errorMessage        String?               @map("error_message")
+  reconciledAt        DateTime?             @map("reconciled_at") @db.Timestamptz(3)
+  reconciledByUserId  String?               @map("reconciled_by_user_id") @db.Uuid
+  reconciliationNotes String?               @map("reconciliation_notes")
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  wallet             Wallet              @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  apiKey             ApiKey?             @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  model              Model?              @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  pricingVersion     PricingVersion?     @relation(fields: [pricingVersionId], references: [id], onDelete: Restrict)
+  usageRecord        UsageRecord?
+  voiceUsageRecord   VoiceUsageRecord?
+  mediaGeneration    MediaGenerationRecord?
+  codeStudioRun      CodeStudioRunRecord?
+  ledgerTransactions LedgerTransaction[]
+
+  @@index([userId, createdAt])
+  @@index([state, createdAt])
+  @@index([correlationId])
+  @@map("request_records")
+}
+
+model UsageRecord {
+  id               String         @id @default(uuid()) @db.Uuid
+  requestRecordId  String         @unique @map("request_record_id") @db.Uuid
+  userId           String         @map("user_id") @db.Uuid
+  apiKeyId         String?        @map("api_key_id") @db.Uuid
+  modelId          String         @map("model_id") @db.Uuid
+  pricingVersionId String         @map("pricing_version_id") @db.Uuid
+  inputTokens      Int            @map("input_tokens")
+  outputTokens     Int            @map("output_tokens")
+  totalTokens      Int            @map("total_tokens")
+  ttftMs           Int?           @map("ttft_ms")
+  totalLatencyMs   Int?           @map("total_latency_ms")
+  meteringStatus   MeteringStatus @map("metering_status")
+  currency         CurrencyUnit   @default(IRR_TOMAN)
+  billedAmountMinor BigInt        @map("billed_amount_minor")
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  requestRecord  RequestRecord  @relation(fields: [requestRecordId], references: [id], onDelete: Restrict)
+  user           User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  apiKey         ApiKey?        @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  model          Model          @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  pricingVersion PricingVersion @relation(fields: [pricingVersionId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
+  @@index([apiKeyId, createdAt])
+  @@index([modelId, createdAt])
+  @@map("usage_records")
+}
+
+model IdempotencyRecord {
+  id                 String            @id @default(uuid()) @db.Uuid
+  key                String            @unique
+  scope              String
+  userId             String?           @map("user_id") @db.Uuid
+  requestHash        String            @map("request_hash")
+  status             IdempotencyStatus @default(IN_PROGRESS)
+  responseStatusCode Int?              @map("response_status_code")
+  responseBody       Json?             @map("response_body")
+  lockedUntil        DateTime?         @map("locked_until") @db.Timestamptz(3)
+  expiresAt          DateTime          @map("expires_at") @db.Timestamptz(3)
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([scope, expiresAt])
+  @@map("idempotency_records")
+}
+
+model AuditLog {
+  id            String       @id @default(uuid()) @db.Uuid
+  actorUserId   String?      @map("actor_user_id") @db.Uuid
+  action        String
+  resourceType  String       @map("resource_type")
+  resourceId    String?      @map("resource_id")
+  correlationId String       @map("correlation_id")
+  ipAddress     String?      @map("ip_address")
+  userAgent     String?      @map("user_agent")
+  outcome       AuditOutcome
+  metadata      Json?
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  actorUser User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId, createdAt])
+  @@index([action, createdAt])
+  @@index([correlationId])
+  @@map("audit_logs")
+}
+
+model VoiceTierPolicy {
+  id                         String               @id @default(uuid()) @db.Uuid
+  tierCode                   SubscriptionTierCode @unique @map("tier_code")
+  displayName                String               @map("display_name")
+  includedSeconds            Int                  @map("included_seconds")
+  rollingWindowHours         Int                  @default(24) @map("rolling_window_hours")
+  maxSessionSeconds          Int                  @map("max_session_seconds")
+  overagePricePerMinuteMinor BigInt               @map("overage_price_per_minute_minor")
+  currency                   CurrencyUnit         @default(IRR_TOMAN)
+  allowPaidOverage           Boolean              @default(true) @map("allow_paid_overage")
+  allowedVoiceModelCodes     String[]             @default([]) @map("allowed_voice_model_codes")
+  updatedByUserId            String?              @map("updated_by_user_id") @db.Uuid
+  createdAt                  DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                  DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("voice_tier_policies")
+}
+
+model VoiceModelConfig {
+  id              String           @id @default(uuid()) @db.Uuid
+  code            String           @unique
+  displayName     String           @map("display_name")
+  qualityTier     VoiceQualityTier @map("quality_tier")
+  providerCode    String           @map("provider_code")
+  upstreamModelId String           @map("upstream_model_id")
+  isEnabled       Boolean          @default(true) @map("is_enabled")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("voice_model_configs")
+}
+
+model UserSubscription {
+  id              String               @id @default(uuid()) @db.Uuid
+  userId          String               @unique @map("user_id") @db.Uuid
+  tierCode        SubscriptionTierCode @default(FREE) @map("tier_code")
+  effectiveFrom   DateTime             @default(now()) @map("effective_from") @db.Timestamptz(3)
+  updatedByUserId String?              @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tierCode])
+  @@map("user_subscriptions")
+}
+
+model VoiceUsageRecord {
+  id                         String               @id @default(uuid()) @db.Uuid
+  userId                     String               @map("user_id") @db.Uuid
+  idempotencyKey             String               @unique @map("idempotency_key")
+  settlementIdempotencyKey   String?              @map("settlement_idempotency_key")
+  tierCodeAtReservation      SubscriptionTierCode @map("tier_code_at_reservation")
+  voiceModelCode             String               @map("voice_model_code")
+  status                     VoiceSessionStatus   @default(RESERVED)
+  reservedIncludedSeconds    Int                  @default(0) @map("reserved_included_seconds")
+  reservedOverageSeconds     Int                  @default(0) @map("reserved_overage_seconds")
+  consumedIncludedSeconds    Int                  @default(0) @map("consumed_included_seconds")
+  consumedOverageSeconds     Int                  @default(0) @map("consumed_overage_seconds")
+  overagePricePerMinuteMinor BigInt               @default(0) @map("overage_price_per_minute_minor")
+  billedOverageMinor         BigInt               @default(0) @map("billed_overage_minor")
+  providerSessionId          String?              @map("provider_session_id")
+  providerAudioInputSeconds  Int                  @default(0) @map("provider_audio_input_seconds")
+  providerAudioOutputSeconds Int                  @default(0) @map("provider_audio_output_seconds")
+  providerCostMinor          BigInt               @default(0) @map("provider_cost_minor")
+  currency                   CurrencyUnit         @default(IRR_TOMAN)
+  requestRecordId            String?              @unique @map("request_record_id") @db.Uuid
+  startedAt                  DateTime             @default(now()) @map("started_at") @db.Timestamptz(3)
+  reservationExpiresAt       DateTime             @map("reservation_expires_at") @db.Timestamptz(3)
+  windowExpiresAt            DateTime             @map("window_expires_at") @db.Timestamptz(3)
+  endedAt                    DateTime?            @map("ended_at") @db.Timestamptz(3)
+  settledAt                  DateTime?            @map("settled_at") @db.Timestamptz(3)
+  createdAt                  DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                  DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  requestRecord RequestRecord? @relation(fields: [requestRecordId], references: [id], onDelete: Restrict)
+
+  @@index([userId, startedAt])
+  @@index([userId, status, reservationExpiresAt])
+  @@map("voice_usage_records")
+}
+
+model MediaTierPolicy {
+  id                      String               @id @default(uuid()) @db.Uuid
+  tierCode                SubscriptionTierCode @unique @map("tier_code")
+  imageEnabled            Boolean              @default(false) @map("image_enabled")
+  imageQuotaLimit         Int                  @default(0) @map("image_quota_limit")
+  imageResetPeriodHours   Int                  @default(720) @map("image_reset_period_hours")
+  imageOveragePriceMinor  BigInt               @default(0) @map("image_overage_price_minor")
+  imageAllowPaidOverage   Boolean              @default(false) @map("image_allow_paid_overage")
+  videoEnabled            Boolean              @default(false) @map("video_enabled")
+  videoQuotaLimit         Int                  @default(0) @map("video_quota_limit")
+  videoResetPeriodHours   Int                  @default(720) @map("video_reset_period_hours")
+  videoOveragePriceMinor  BigInt               @default(0) @map("video_overage_price_minor")
+  videoAllowPaidOverage   Boolean              @default(false) @map("video_allow_paid_overage")
+  currency                CurrencyUnit         @default(IRR_TOMAN)
+  updatedByUserId         String?              @map("updated_by_user_id") @db.Uuid
+  createdAt               DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("media_tier_policies")
+}
+
+model MediaGenerationRecord {
+  id                        String                @id @default(uuid()) @db.Uuid
+  userId                    String                @map("user_id") @db.Uuid
+  requestRecordId           String?               @unique @map("request_record_id") @db.Uuid
+  mediaType                 MediaGenerationType   @map("media_type")
+  tierCodeAtReservation     SubscriptionTierCode  @map("tier_code_at_reservation")
+  providerCode              String                @map("provider_code")
+  modelCode                 String                @map("model_code")
+  status                    MediaGenerationStatus @default(RESERVED)
+  isPaidOverage             Boolean               @default(false) @map("is_paid_overage")
+  reservedQuotaUnits        Int                   @default(0) @map("reserved_quota_units")
+  consumedQuotaUnits        Int                   @default(0) @map("consumed_quota_units")
+  reservedOverageMinor      BigInt                @default(0) @map("reserved_overage_minor")
+  billedOverageMinor        BigInt                @default(0) @map("billed_overage_minor")
+  providerJobId             String?               @map("provider_job_id")
+  providerCostMinor         BigInt                @default(0) @map("provider_cost_minor")
+  currency                  CurrencyUnit          @default(IRR_TOMAN)
+  reservationIdempotencyKey String                @unique @map("reservation_idempotency_key")
+  settlementIdempotencyKey  String?               @unique @map("settlement_idempotency_key")
+  reservationExpiresAt      DateTime              @map("reservation_expires_at") @db.Timestamptz(3)
+  windowExpiresAt           DateTime              @map("window_expires_at") @db.Timestamptz(3)
+  startedAt                 DateTime              @default(now()) @map("started_at") @db.Timestamptz(3)
+  completedAt               DateTime?             @map("completed_at") @db.Timestamptz(3)
+  reconciledAt              DateTime?             @map("reconciled_at") @db.Timestamptz(3)
+  reconciledByUserId        String?               @map("reconciled_by_user_id") @db.Uuid
+  failureReason             String?               @map("failure_reason")
+  reconciliationNotes       String?               @map("reconciliation_notes")
+  createdAt                 DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                 DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  requestRecord RequestRecord? @relation(fields: [requestRecordId], references: [id], onDelete: Restrict)
+
+  @@index([userId, mediaType, startedAt])
+  @@index([userId, mediaType, status, windowExpiresAt])
+  @@index([status, reservationExpiresAt])
+  @@map("media_generation_records")
+}
+
+model SubscriptionEntitlementSnapshot {
+  id                       String                @id @default(uuid()) @db.Uuid
+  userId                   String                @map("user_id") @db.Uuid
+  previousTierCode         SubscriptionTierCode? @map("previous_tier_code")
+  tierCode                 SubscriptionTierCode  @map("tier_code")
+  reason                   String
+  purchaseAmountMinor      BigInt                @default(0) @map("purchase_amount_minor")
+  currency                 CurrencyUnit          @default(IRR_TOMAN)
+  ledgerTransactionId      String?               @map("ledger_transaction_id") @db.Uuid
+  voiceIncludedSeconds     Int                   @map("voice_included_seconds")
+  voiceRollingWindowHours  Int                   @map("voice_rolling_window_hours")
+  imageEnabled             Boolean               @map("image_enabled")
+  imageQuotaLimit          Int                   @map("image_quota_limit")
+  imageResetPeriodHours    Int                   @map("image_reset_period_hours")
+  videoEnabled             Boolean               @map("video_enabled")
+  videoQuotaLimit          Int                   @map("video_quota_limit")
+  videoResetPeriodHours    Int                   @map("video_reset_period_hours")
+  policySnapshotJson       Json                  @map("policy_snapshot_json")
+  actorUserId              String?               @map("actor_user_id") @db.Uuid
+  effectiveFrom            DateTime              @default(now()) @map("effective_from") @db.Timestamptz(3)
+  createdAt                DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
+  @@map("subscription_entitlement_snapshots")
+}
+
+model CodeStudioTierPolicy {
+  id                   String               @id @default(uuid()) @db.Uuid
+  tierCode             SubscriptionTierCode @unique @map("tier_code")
+  enabled              Boolean              @default(false)
+  maxWorkspaces        Int                  @default(0) @map("max_workspaces")
+  maxRepoSizeMb        Int                  @default(0) @map("max_repo_size_mb")
+  maxSessionsPerDay    Int                  @default(0) @map("max_sessions_per_day")
+  maxSandboxRunsPerDay Int                  @default(0) @map("max_sandbox_runs_per_day")
+  maxRunTimeoutSec     Int                  @default(30) @map("max_run_timeout_sec")
+  maxParallelTasks     Int                  @default(1) @map("max_parallel_tasks")
+  priorityWeight       Int                  @default(50) @map("priority_weight")
+  webResearchEnabled   Boolean              @default(false) @map("web_research_enabled")
+  githubEnabled        Boolean              @default(false) @map("github_enabled")
+  allowedModelCodes    String[]             @default([]) @map("allowed_model_codes")
+  updatedByUserId      String?              @map("updated_by_user_id") @db.Uuid
+  createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("code_studio_tier_policies")
+}
+
+model CodeStudioWorkspace {
+  id                  String                    @id @default(uuid()) @db.Uuid
+  userId              String                    @map("user_id") @db.Uuid
+  name                String
+  description         String                    @default("")
+  primaryLanguage     String                    @default("typescript") @map("primary_language")
+  sourceType          CodeStudioWorkspaceSource @default(LOCAL) @map("source_type")
+  githubOwner         String?                   @map("github_owner")
+  githubRepo          String?                   @map("github_repo")
+  githubBaseBranch    String?                   @map("github_base_branch")
+  githubWorkingBranch String?                   @map("github_working_branch")
+  memoryJson          Json                      @default("{}") @map("memory_json")
+  createdAt           DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  runs CodeStudioRunRecord[]
+
+  @@index([userId, updatedAt])
+  @@map("code_studio_workspaces")
+}
+
+model CodeStudioRunRecord {
+  id              String              @id @default(uuid()) @db.Uuid
+  userId          String              @map("user_id") @db.Uuid
+  workspaceId     String              @map("workspace_id") @db.Uuid
+  runType         CodeStudioRunType   @map("run_type")
+  status          CodeStudioRunStatus
+  command         String?
+  exitCode        Int?                @map("exit_code")
+  durationMs      Int                 @default(0) @map("duration_ms")
+  modelCode       String?             @map("model_code")
+  providerCode    String?             @map("provider_code")
+  inputTokens     Int                 @default(0) @map("input_tokens")
+  outputTokens    Int                 @default(0) @map("output_tokens")
+  billedMinor     BigInt              @default(0) @map("billed_minor")
+  currency        CurrencyUnit        @default(IRR_TOMAN)
+  requestRecordId String?             @unique @map("request_record_id") @db.Uuid
+  summary         String              @default("")
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user          User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  workspace     CodeStudioWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  requestRecord RequestRecord?      @relation(fields: [requestRecordId], references: [id], onDelete: Restrict)
+
+  @@index([userId, runType, createdAt])
+  @@index([workspaceId, createdAt])
+  @@map("code_studio_run_records")
+}
+
+

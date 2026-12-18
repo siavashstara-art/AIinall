@@ -1,0 +1,241 @@
+import crypto from 'node:crypto';
+import cookie from '@fastify/cookie';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { registerAdministrationRoutes } from './modules/administration/index.js';
+import { ApiKeysService, registerApiKeysRoutes } from './modules/api-keys/index.js';
+import { AuditLogService } from './modules/audit-logs/service.js';
+import { registerAuthRoutes } from './modules/authentication/routes.js';
+import { AuthenticationService } from './modules/authentication/service.js';
+import { AuthorizationService } from './modules/authorization/service.js';
+import { GitHubIntegrationClient } from './modules/code-studio/github.js';
+import { registerCodeStudioRoutes } from './modules/code-studio/routes.js';
+import { CodeStudioSandboxManager } from './modules/code-studio/sandbox.js';
+import { CodeStudioService } from './modules/code-studio/service.js';
+import { type AppConfig, loadConfig } from './modules/configuration/env.js';
+import { isAppError } from './modules/configuration/errors.js';
+import { createLoggerOptions } from './modules/configuration/logger.js';
+import { InMemoryTransactionalStore } from './modules/database/memory-store.js';
+import { PrismaDataStore } from './modules/database/prisma-store.js';
+import type { DataStore } from './modules/database/types.js';
+import { registerHealthRoutes } from './modules/health-checks/index.js';
+import { LedgerService } from './modules/ledger/service.js';
+import { registerMediaEntitlementRoutes } from './modules/media-entitlements/routes.js';
+import { MediaEntitlementService } from './modules/media-entitlements/service.js';
+import { ModelsService, registerModelsRoutes } from './modules/models/index.js';
+import { ProviderRegistry } from './modules/providers/contracts.js';
+import { registerRoutingRoutes, RoutingOrchestratorService } from './modules/routing/index.js';
+import { registerUsageRoutes, UsageService } from './modules/usage/index.js';
+import { registerUsersRoutes, UsersService } from './modules/users/index.js';
+import { registerVoiceQuotaRoutes } from './modules/voice-quotas/routes.js';
+import { VoiceQuotaService } from './modules/voice-quotas/service.js';
+import { registerWalletRoutes, WalletService } from './modules/wallet/index.js';
+
+export interface BackendContainer {
+  app: FastifyInstance;
+  config: AppConfig;
+  store: DataStore;
+  services: {
+    audit: AuditLogService;
+    auth: AuthenticationService;
+    authz: AuthorizationService;
+    users: UsersService;
+    ledger: LedgerService;
+    wallet: WalletService;
+    models: ModelsService;
+    providers: ProviderRegistry;
+    routing: RoutingOrchestratorService;
+    usage: UsageService;
+    apiKeys: ApiKeysService;
+    voiceQuotas: VoiceQuotaService;
+    mediaEntitlements: MediaEntitlementService;
+    codeStudio: CodeStudioService;
+  };
+}
+
+export async function buildBackendApp(options?: {
+  config?: AppConfig;
+  store?: DataStore;
+  seedDefaults?: boolean;
+  codeStudioSandboxRoot?: string;
+  githubClient?: GitHubIntegrationClient;
+}): Promise<BackendContainer> {
+  const config = options?.config ?? loadConfig();
+
+  const store: DataStore =
+    options?.store ??
+    (config.storageDriver === 'memory'
+      ? new InMemoryTransactionalStore()
+      : new PrismaDataStore(config.databaseUrl));
+
+  if (options?.seedDefaults !== false && store.driverName === 'memory') {
+    await store.seedDefaults();
+  }
+
+  const app = Fastify({
+    logger: createLoggerOptions(config),
+    trustProxy: true,
+    bodyLimit: 2 * 1024 * 1024, // 2 MiB ceiling to support Code Studio multi-file uploads safely
+  });
+
+  // Security headers (strict CSP for JSON API, HSTS, nosniff, referrer policy)
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+      },
+    },
+    crossOriginResourcePolicy: { policy: 'same-origin' },
+  });
+
+  // Strict CORS allowlist (never wildcard on authenticated routes)
+  await app.register(cors, {
+    origin: (origin, callback) => {
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      if (config.corsAllowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error('Origin not allowed by CORS policy.'), false);
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Correlation-Id'],
+  });
+
+  await app.register(cookie, {
+    secret: config.sessionSecret,
+  });
+
+  await app.register(rateLimit, {
+    max: config.rateLimitMaxPerMin,
+    timeWindow: '1 minute',
+    errorResponseBuilder: (req, context) => ({
+      error: {
+        code: 'RATE_LIMITED',
+        message: `Rate limit exceeded. Retry after ${Math.ceil(context.ttl / 1000)} seconds.`,
+        correlationId: req.correlationId,
+      },
+    }),
+  });
+
+  // Request correlation ID propagation
+  app.addHook('onRequest', async (req, reply) => {
+    const incomingId = req.headers['x-correlation-id'];
+    const correlationId =
+      typeof incomingId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(incomingId)
+        ? incomingId
+        : crypto.randomUUID();
+    req.correlationId = correlationId;
+    reply.header('x-correlation-id', correlationId);
+  });
+
+  // Centralized safe error handler (never leaks stack traces or internal DB details)
+  app.setErrorHandler((error, req, reply) => {
+    const correlationId = req.correlationId ?? crypto.randomUUID();
+    if (isAppError(error)) {
+      return reply.status(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          correlationId,
+          ...(error.details ? { details: error.details } : {}),
+        },
+      });
+    }
+
+    const fastifyErr = error as { statusCode?: number; message?: string };
+    if (fastifyErr.statusCode && fastifyErr.statusCode >= 400 && fastifyErr.statusCode < 500) {
+      return reply.status(fastifyErr.statusCode).send({
+        error: {
+          code: fastifyErr.statusCode === 429 ? 'RATE_LIMITED' : 'VALIDATION_ERROR',
+          message: fastifyErr.message ?? 'Request rejected.',
+          correlationId,
+        },
+      });
+    }
+
+    req.log.error({ err: error, correlationId }, 'Unhandled internal error');
+    return reply.status(500).send({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'An internal server error occurred.',
+        correlationId,
+      },
+    });
+  });
+
+  // Wire all 15 independent modular monolith services
+  const audit = new AuditLogService(store);
+  const auth = new AuthenticationService(store, audit, config);
+  const authz = new AuthorizationService(store, audit);
+  const users = new UsersService(store, audit);
+  const ledger = new LedgerService(store, audit);
+  const wallet = new WalletService(store, ledger, audit);
+  const models = new ModelsService(store);
+  const providers = new ProviderRegistry();
+  const routing = new RoutingOrchestratorService(store, models, ledger, providers, audit);
+  const usage = new UsageService(store);
+  const apiKeys = new ApiKeysService(store, audit, config);
+  const voiceQuotas = new VoiceQuotaService(store, ledger, providers, audit);
+  const mediaEntitlements = new MediaEntitlementService(store, ledger, providers, audit);
+  const codeStudioSandbox = new CodeStudioSandboxManager(options?.codeStudioSandboxRoot);
+  const githubClient = options?.githubClient ?? new GitHubIntegrationClient();
+  const codeStudio = new CodeStudioService(
+    store,
+    models,
+    ledger,
+    providers,
+    audit,
+    codeStudioSandbox,
+    githubClient,
+  );
+
+  // Register versioned /api/v1/* endpoints
+  registerAuthRoutes(app, auth);
+  registerUsersRoutes(app, users, auth);
+  registerWalletRoutes(app, wallet, auth, authz);
+  registerModelsRoutes(app, models);
+  registerRoutingRoutes(app, routing, models, auth, authz);
+  registerUsageRoutes(app, usage, auth, authz);
+  registerApiKeysRoutes(app, apiKeys, auth, authz);
+  registerVoiceQuotaRoutes(app, voiceQuotas, auth, authz);
+  registerMediaEntitlementRoutes(app, mediaEntitlements, auth, authz);
+  registerCodeStudioRoutes(app, codeStudio, auth, authz);
+  registerAdministrationRoutes(app, {
+    store,
+    ledger,
+    audit,
+    authService: auth,
+    authzService: authz,
+  });
+  registerHealthRoutes(app, store, providers);
+
+  return {
+    app,
+    config,
+    store,
+    services: {
+      audit,
+      auth,
+      authz,
+      users,
+      ledger,
+      wallet,
+      models,
+      providers,
+      routing,
+      usage,
+      apiKeys,
+      voiceQuotas,
+      mediaEntitlements,
+      codeStudio,
+    },
+  };
+}

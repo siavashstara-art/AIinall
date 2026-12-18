@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Vazirmatn", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-latin: "Plus Jakarta Sans", "Vazirmatn", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-navy-950: #070B14;
+  --color-navy-900: #0C1222;
+  --color-navy-850: #11192E;
+  --color-navy-800: #16213B;
+  --color-navy-700: #223052;
+
+  --color-tavana-purple: #7C5CFF;
+  --color-tavana-purple-hover: #6A48F5;
+  --color-tavana-turquoise: #2DD4BF;
+  --color-tavana-amber: #F59E0B;
+  --color-tavana-rose: #FB7185;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg-canvas: #070B14;
+    --bg-surface: #0D1426;
+    --bg-surface-elevated: #121B31;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --border-accent: rgba(124, 92, 255, 0.36);
+    --text-primary: #F1F5FD;
+    --text-secondary: #9BA9C6;
+    --text-muted: #6C7C9D;
+  }
+
+  html {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html[dir="ltr"] {
+    font-family: var(--font-latin);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    background-color: var(--bg-canvas);
+    background-image:
+      radial-gradient(64rem 34rem at 85% -8%, rgba(124, 92, 255, 0.12), transparent 60%),
+      radial-gradient(48rem 28rem at 12% 105%, rgba(45, 212, 191, 0.08), transparent 60%);
+    background-attachment: fixed;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #7C5CFF;
+    outline-offset: 2px;
+  }
+}
+
+.tavana-glass {
+  background: linear-gradient(180deg, rgba(18, 27, 49, 0.82) 0%, rgba(12, 18, 34, 0.9) 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 36px -18px rgba(2, 6, 20, 0.72);
+}
+
+.tavana-surface {
+  background-color: rgba(13, 20, 38, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.tavana-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.bidi-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Refined thin scrollbars for desktop and code blocks */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(155, 169, 198, 0.22);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(155, 169, 198, 0.38);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

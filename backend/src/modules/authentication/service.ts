@@ -1,0 +1,293 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { AuditLogService } from '../audit-logs/service.js';
+import type { AppConfig } from '../configuration/env.js';
+import { AppError } from '../configuration/errors.js';
+import { ROLE_CODES } from '../database/seeds.js';
+import type { DataStore, UserEntity } from '../database/types.js';
+import { generateOpaqueToken, hashPassword, hashSecretToken, verifyPassword } from './crypto.js';
+
+export interface PublicUserView {
+  id: string;
+  email: string;
+  displayName: string;
+  locale: string;
+  isActive: boolean;
+  roles: string[];
+  createdAt: string;
+}
+
+export interface AuthResult {
+  user: PublicUserView;
+  sessionToken: string;
+  expiresAt: string;
+}
+
+export interface RequestMeta {
+  correlationId: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+}
+
+export class AuthenticationService {
+  constructor(
+    private readonly store: DataStore,
+    private readonly audit: AuditLogService,
+    private readonly config: AppConfig,
+  ) {}
+
+  public async register(
+    input: { email: string; password: string; displayName: string; locale?: 'fa' | 'ar' | 'en' | 'es' | 'fr' },
+    meta: RequestMeta,
+  ): Promise<AuthResult> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const existing = await this.store.findUserByEmail(normalizedEmail);
+    if (existing) {
+      await this.audit.record({
+        actorUserId: null,
+        action: 'auth.register',
+        resourceType: 'user',
+        correlationId: meta.correlationId,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        outcome: 'DENIED',
+        metadata: { reason: 'email_exists' },
+      });
+      throw new AppError(409, 'CONFLICT', 'An account with this email already exists.');
+    }
+
+    const passwordHash = await hashPassword(input.password);
+    const rawToken = generateOpaqueToken('tvns_');
+    const tokenHash = hashSecretToken(rawToken, this.config.sessionSecret);
+    const expiresAt = new Date(Date.now() + this.config.sessionTtlMs);
+
+    const { user, roles } = await this.store.runTransaction(async (tx) => {
+      const createdUser = await tx.createUser({
+        email: normalizedEmail,
+        passwordHash,
+        displayName: input.displayName.trim(),
+        locale: input.locale ?? 'fa',
+        isActive: true,
+        emailVerifiedAt: null,
+      });
+      await tx.assignRoleToUser(createdUser.id, ROLE_CODES.USER);
+      await tx.assignRoleToUser(createdUser.id, ROLE_CODES.DEVELOPER);
+      await tx.createWalletWithAccounts(createdUser.id, 'IRR_TOMAN');
+      const now = new Date();
+      await tx.upsertUserSubscription({
+        userId: createdUser.id,
+        tierCode: 'FREE',
+        effectiveFrom: now,
+        updatedByUserId: createdUser.id,
+      });
+      const voicePolicy = await tx.findVoiceTierPolicy('FREE');
+      const mediaPolicy = await tx.findMediaTierPolicy('FREE');
+      if (voicePolicy && mediaPolicy) {
+        await tx.createSubscriptionEntitlementSnapshot({
+          userId: createdUser.id,
+          previousTierCode: null,
+          tierCode: 'FREE',
+          reason: 'Initial account registration',
+          purchaseAmountMinor: 0n,
+          currency: 'IRR_TOMAN',
+          ledgerTransactionId: null,
+          voiceIncludedSeconds: voicePolicy.includedSeconds,
+          voiceRollingWindowHours: voicePolicy.rollingWindowHours,
+          imageEnabled: mediaPolicy.imageEnabled,
+          imageQuotaLimit: mediaPolicy.imageQuotaLimit,
+          imageResetPeriodHours: mediaPolicy.imageResetPeriodHours,
+          videoEnabled: mediaPolicy.videoEnabled,
+          videoQuotaLimit: mediaPolicy.videoQuotaLimit,
+          videoResetPeriodHours: mediaPolicy.videoResetPeriodHours,
+          policySnapshotJson: {
+            voice: {
+              includedSeconds: voicePolicy.includedSeconds,
+              rollingWindowHours: voicePolicy.rollingWindowHours,
+              maxSessionSeconds: voicePolicy.maxSessionSeconds,
+              overagePricePerMinuteMinor: voicePolicy.overagePricePerMinuteMinor.toString(),
+              allowedVoiceModelCodes: voicePolicy.allowedVoiceModelCodes,
+            },
+            media: {
+              imageEnabled: mediaPolicy.imageEnabled,
+              imageQuotaLimit: mediaPolicy.imageQuotaLimit,
+              imageResetPeriodHours: mediaPolicy.imageResetPeriodHours,
+              imageOveragePriceMinor: mediaPolicy.imageOveragePriceMinor.toString(),
+              videoEnabled: mediaPolicy.videoEnabled,
+              videoQuotaLimit: mediaPolicy.videoQuotaLimit,
+              videoResetPeriodHours: mediaPolicy.videoResetPeriodHours,
+              videoOveragePriceMinor: mediaPolicy.videoOveragePriceMinor.toString(),
+            },
+          },
+          actorUserId: createdUser.id,
+          effectiveFrom: now,
+        });
+      }
+      await tx.createSession({
+        userId: createdUser.id,
+        tokenHash,
+        userAgent: meta.userAgent,
+        ipAddress: meta.ipAddress,
+        expiresAt,
+        revokedAt: null,
+      });
+      const assignedRoles = await tx.getUserRoleCodes(createdUser.id);
+      await this.audit.record(
+        {
+          actorUserId: createdUser.id,
+          action: 'auth.register',
+          resourceType: 'user',
+          resourceId: createdUser.id,
+          correlationId: meta.correlationId,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          outcome: 'SUCCESS',
+        },
+        tx,
+      );
+      return { user: createdUser, roles: assignedRoles };
+    });
+
+    return {
+      user: this.toPublicUser(user, roles),
+      sessionToken: rawToken,
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
+  public async login(
+    input: { email: string; password: string },
+    meta: RequestMeta,
+  ): Promise<AuthResult> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const user = await this.store.findUserByEmail(normalizedEmail);
+    if (!user || !user.isActive) {
+      await this.audit.record({
+        actorUserId: user?.id ?? null,
+        action: 'auth.login',
+        resourceType: 'session',
+        correlationId: meta.correlationId,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        outcome: 'DENIED',
+        metadata: { reason: 'invalid_credentials_or_inactive' },
+      });
+      throw new AppError(401, 'UNAUTHORIZED', 'Invalid email or password.');
+    }
+
+    const valid = await verifyPassword(input.password, user.passwordHash);
+    if (!valid) {
+      await this.audit.record({
+        actorUserId: user.id,
+        action: 'auth.login',
+        resourceType: 'session',
+        resourceId: user.id,
+        correlationId: meta.correlationId,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        outcome: 'DENIED',
+        metadata: { reason: 'invalid_password' },
+      });
+      throw new AppError(401, 'UNAUTHORIZED', 'Invalid email or password.');
+    }
+
+    const rawToken = generateOpaqueToken('tvns_');
+    const tokenHash = hashSecretToken(rawToken, this.config.sessionSecret);
+    const expiresAt = new Date(Date.now() + this.config.sessionTtlMs);
+
+    const roles = await this.store.runTransaction(async (tx) => {
+      await tx.createSession({
+        userId: user.id,
+        tokenHash,
+        userAgent: meta.userAgent,
+        ipAddress: meta.ipAddress,
+        expiresAt,
+        revokedAt: null,
+      });
+      await this.audit.record(
+        {
+          actorUserId: user.id,
+          action: 'auth.login',
+          resourceType: 'session',
+          resourceId: user.id,
+          correlationId: meta.correlationId,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          outcome: 'SUCCESS',
+        },
+        tx,
+      );
+      return tx.getUserRoleCodes(user.id);
+    });
+
+    return {
+      user: this.toPublicUser(user, roles),
+      sessionToken: rawToken,
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
+  public async logout(sessionId: string, userId: string, meta: RequestMeta): Promise<void> {
+    await this.store.runTransaction(async (tx) => {
+      await tx.revokeSession(sessionId, new Date());
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          action: 'auth.logout',
+          resourceType: 'session',
+          resourceId: sessionId,
+          correlationId: meta.correlationId,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          outcome: 'SUCCESS',
+        },
+        tx,
+      );
+    });
+  }
+
+  public authenticate = async (req: FastifyRequest, _reply: FastifyReply): Promise<void> => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Missing Bearer session token.');
+    }
+    const rawToken = authHeader.slice('Bearer '.length).trim();
+    if (!rawToken) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Empty Bearer session token.');
+    }
+
+    const tokenHash = hashSecretToken(rawToken, this.config.sessionSecret);
+    const session = await this.store.findSessionByTokenHash(tokenHash);
+    if (!session || session.revokedAt !== null || session.expiresAt.getTime() <= Date.now()) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Session is invalid, expired, or revoked.');
+    }
+
+    const user = await this.store.findUserById(session.userId);
+    if (!user || !user.isActive) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Account is inactive or unavailable.');
+    }
+
+    const [roles, permissions] = await Promise.all([
+      this.store.getUserRoleCodes(user.id),
+      this.store.getUserPermissionCodes(user.id),
+    ]);
+
+    req.auth = {
+      userId: user.id,
+      email: user.email,
+      sessionId: session.id,
+      roles,
+      permissions,
+    };
+  };
+
+  private toPublicUser(user: UserEntity, roles: string[]): PublicUserView {
+    return {
+      id: user.id,
+      email: user.email,
+      displayName: user.displayName,
+      locale: user.locale,
+      isActive: user.isActive,
+      roles,
+      createdAt: user.createdAt.toISOString(),
+    };
+  }
+}

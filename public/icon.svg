@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="tavana-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E1527" />
+      <stop offset="100%" stop-color="#070B14" />
+    </linearGradient>
+    <linearGradient id="tavana-accent" x1="112" y1="112" x2="400" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B6EFF" />
+      <stop offset="60%" stop-color="#6E4FF6" />
+      <stop offset="100%" stop-color="#2DD4BF" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#tavana-bg)" />
+  <rect x="20" y="20" width="472" height="472" rx="96" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="4" />
+  <path
+    d="M132 162H380V204H278V364H234V204H132V162Z"
+    fill="url(#tavana-accent)"
+  />
+  <path
+    d="M174 260L234 364H188L148 294L174 260Z"
+    fill="#2DD4BF"
+    fill-opacity="0.88"
+  />
+  <path
+    d="M338 260L278 364H324L364 294L338 260Z"
+    fill="#8B6EFF"
+    fill-opacity="0.72"
+  />
+</svg>
