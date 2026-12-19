@@ -19,6 +19,7 @@ import { computeTokenCostMinor } from '../ledger/money.js';
 import type { LedgerService } from '../ledger/service.js';
 import type { ModelsService } from '../models/index.js';
 import {
+  adapterSupportsModel,
   classifyProviderError,
   redactSecrets,
   type ChatCompletionResponse,
@@ -32,7 +33,7 @@ const chatInputSchema = z.object({
   idempotencyKey: z.string().min(8).max(128).optional(),
   profile: z.enum(['ECONOMY', 'BALANCED', 'QUALITY']).optional(),
   modelCode: z.string().min(2).max(100).optional(),
-  providerCode: z.string().min(2).max(100).optional(),
+  // NOTE: Customer-supplied providerCode intentionally disallowed so callers cannot bypass routing policy.
   maxOutputTokens: z.number().int().min(16).max(8192).default(1024),
   stream: z.boolean().default(false),
   messages: z
@@ -95,6 +96,17 @@ export interface RoutedExecutionInput {
   fallbackModelCode?: string;
   allowCrossProviderFallback?: boolean;
   maxRetries?: number;
+  /** Total wall-clock budget for all attempts (retries + fallback). Defaults to 30000ms. */
+  totalDeadlineMs?: number;
+  /** Optional internal logger for non-fatal telemetry/audit bookkeeping failures. */
+  onLogError?: (message: string, meta?: Record<string, unknown>) => void;
+  /** Optional acquisition cost rates (per 1M tokens) per provider for truthful attempt costing. */
+  providerAcquisitionCosts?: Readonly<
+    Record<
+      string,
+      { inputCostPer1MMinor: bigint | null; outputCostPer1MMinor: bigint | null; currency: string | null }
+    >
+  >;
   signal?: AbortSignal;
   pricing?: ProviderPricingRate | null;
   pricingByProvider?: Readonly<Record<string, ProviderPricingRate | null | undefined>>;
@@ -112,9 +124,73 @@ export interface RoutedExecutionResult {
 }
 
 const MAX_BOUNDED_RETRIES = 3;
+const DEFAULT_TOTAL_DEADLINE_MS = 30_000;
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createDeadlineSignal(
+  deadlineAt: number,
+  parentSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void; expired: () => boolean } {
+  const controller = new AbortController();
+  const remaining = Math.max(0, deadlineAt - Date.now());
+  let didExpire = false;
+
+  const timer = setTimeout(() => {
+    didExpire = true;
+    controller.abort(new Error(`Router total deadline exceeded.`));
+  }, remaining);
+  timer.unref?.();
+
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new Error('Caller aborted request.'));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason ?? new Error('Caller aborted request.'));
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    expired: () => didExpire,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (parentSignal) {
+        parentSignal.removeEventListener('abort', onParentAbort);
+      }
+    },
+  };
+}
+
+function computeAcquisitionCostMinor(
+  inputTokens: number,
+  outputTokens: number,
+  rates:
+    | { inputCostPer1MMinor: bigint | null; outputCostPer1MMinor: bigint | null; currency: string | null }
+    | undefined,
+): { costMinor: bigint | null; currency: string | null } {
+  if (
+    !rates ||
+    rates.inputCostPer1MMinor === null ||
+    rates.outputCostPer1MMinor === null ||
+    rates.inputCostPer1MMinor < 0n ||
+    rates.outputCostPer1MMinor < 0n
+  ) {
+    return { costMinor: null, currency: rates?.currency ?? null };
+  }
+  const cost = computeTokenCostMinor({
+    inputTokens,
+    outputTokens,
+    inputPricePer1MMinor: rates.inputCostPer1MMinor,
+    outputPricePer1MMinor: rates.outputCostPer1MMinor,
+    overheadPerReqMinor: 0n,
+  });
+  return { costMinor: cost, currency: rates.currency ?? null };
 }
 
 function isValidPricing(pricing: ProviderPricingRate | null | undefined): pricing is ProviderPricingRate {
@@ -219,39 +295,128 @@ export class RoutingOrchestratorService {
     entry: RouterExecutionTelemetry,
     actorUserId: string | null,
     onTelemetry?: RoutedExecutionInput['onTelemetry'],
+    onLogError?: RoutedExecutionInput['onLogError'],
   ): Promise<void> {
+    const logErr = onLogError ?? ((msg, meta) => console.error(`[routing-telemetry] ${msg}`, meta ?? {}));
     this.recentTelemetry.push(entry);
     if (this.recentTelemetry.length > 500) {
       this.recentTelemetry.splice(0, this.recentTelemetry.length - 500);
     }
     if (onTelemetry) {
-      await onTelemetry(entry);
+      try {
+        await onTelemetry(entry);
+      } catch (err) {
+        // Non-fatal: NEVER drop a provider response or repeat a provider call due to telemetry failure.
+        logErr('onTelemetry callback failed', {
+          requestId: entry.requestId,
+          correlationId: entry.correlationId,
+          error: err instanceof Error ? redactSecrets(err.message) : 'unknown_error',
+        });
+      }
     }
     // Audit metadata strictly excludes user prompts, API keys, and PII
-    await this.audit.record({
-      actorUserId,
-      action: entry.succeeded ? 'routing.execution.succeeded' : 'routing.execution.failed',
-      resourceType: 'request_record',
-      resourceId: entry.requestId,
-      correlationId: entry.correlationId,
-      outcome: entry.succeeded ? 'SUCCESS' : 'FAILURE',
-      metadata: {
-        providerCode: entry.providerCode,
-        modelCode: entry.modelCode,
-        upstreamModelId: entry.upstreamModelId,
-        latencyMs: entry.latencyMs,
-        attemptCount: entry.attemptCount,
-        fallbackUsed: entry.fallbackUsed,
-        fallbackFromProvider: entry.fallbackFromProvider,
-        inputTokens: entry.inputTokens,
-        outputTokens: entry.outputTokens,
-        totalTokens: entry.totalTokens,
-        meteringStatus: entry.meteringStatus,
-        costStatus: entry.costStatus,
-        estimatedCostMinor: entry.estimatedCostMinor !== null ? entry.estimatedCostMinor.toString() : null,
-        errorCode: entry.errorCode,
-      },
-    });
+    try {
+      await this.audit.record({
+        actorUserId,
+        action: entry.succeeded ? 'routing.execution.succeeded' : 'routing.execution.failed',
+        resourceType: 'request_record',
+        resourceId: entry.requestId,
+        correlationId: entry.correlationId,
+        outcome: entry.succeeded ? 'SUCCESS' : 'FAILURE',
+        metadata: {
+          providerCode: entry.providerCode,
+          modelCode: entry.modelCode,
+          upstreamModelId: entry.upstreamModelId,
+          latencyMs: entry.latencyMs,
+          attemptCount: entry.attemptCount,
+          fallbackUsed: entry.fallbackUsed,
+          fallbackFromProvider: entry.fallbackFromProvider,
+          inputTokens: entry.inputTokens,
+          outputTokens: entry.outputTokens,
+          totalTokens: entry.totalTokens,
+          meteringStatus: entry.meteringStatus,
+          costStatus: entry.costStatus,
+          estimatedCostMinor: entry.estimatedCostMinor !== null ? entry.estimatedCostMinor.toString() : null,
+          errorCode: entry.errorCode,
+        },
+      });
+    } catch (err) {
+      // Non-fatal: NEVER drop a successful provider response or repeat a provider call due to audit write failure.
+      logErr('Non-critical routing audit write failed', {
+        requestId: entry.requestId,
+        correlationId: entry.correlationId,
+        error: err instanceof Error ? redactSecrets(err.message) : 'unknown_error',
+      });
+    }
+  }
+
+  private async tryStartAttempt(params: {
+    hasRequestRecord: boolean;
+    requestRecordId: string;
+    attemptNumber: number;
+    providerCode: string;
+    upstreamModelId: string;
+    onLogError?: RoutedExecutionInput['onLogError'];
+  }): Promise<string | null> {
+    if (!params.hasRequestRecord) return null;
+    try {
+      const attempt = await this.store.createRequestAttempt({
+        requestRecordId: params.requestRecordId,
+        attemptNumber: params.attemptNumber,
+        providerCode: params.providerCode,
+        upstreamModelId: params.upstreamModelId,
+        completedAt: null,
+        outcome: 'IN_FLIGHT',
+        providerRequestId: null,
+        inputTokens: null,
+        outputTokens: null,
+        providerCostMinor: null,
+        providerCostCurrency: null,
+        errorCode: null,
+        httpStatus: null,
+        latencyMs: null,
+      });
+      return attempt.id;
+    } catch (err) {
+      const logErr = params.onLogError ?? ((msg, meta) => console.error(`[routing-attempt] ${msg}`, meta ?? {}));
+      logErr('Failed to create IN_FLIGHT request_attempt record', {
+        requestRecordId: params.requestRecordId,
+        attemptNumber: params.attemptNumber,
+        error: err instanceof Error ? redactSecrets(err.message) : 'unknown_error',
+      });
+      return null;
+    }
+  }
+
+  private async tryFinishAttempt(
+    attemptId: string | null,
+    patch: {
+      outcome: 'SUCCESS' | 'FAILED' | 'UNCERTAIN' | 'ABORTED';
+      providerRequestId: string | null;
+      inputTokens: number | null;
+      outputTokens: number | null;
+      providerCostMinor: bigint | null;
+      providerCostCurrency: string | null;
+      errorCode: string | null;
+      httpStatus: number | null;
+      latencyMs: number;
+    },
+    onLogError?: RoutedExecutionInput['onLogError'],
+  ): Promise<void> {
+    if (!attemptId) return;
+    try {
+      await this.store.updateRequestAttempt(attemptId, {
+        ...patch,
+        completedAt: new Date(),
+      });
+    } catch (err) {
+      const logErr = onLogError ?? ((msg, meta) => console.error(`[routing-attempt] ${msg}`, meta ?? {}));
+      logErr('Failed to finalize request_attempt record', {
+        attemptId,
+        outcome: patch.outcome,
+        error: err instanceof Error ? redactSecrets(err.message) : 'unknown_error',
+      });
+    }
   }
 
   private resolvePrimaryAdapter(preferredProviderCode?: string): ProviderAdapter {
@@ -300,28 +465,62 @@ export class RoutingOrchestratorService {
   /**
    * Execute a chat completion request through the existing RoutingOrchestratorService:
    * - Routes strictly to enabled & complete (ready) providers.
-   * - Classifies provider errors (auth, rate limit, server, timeout, network, bad request).
-   * - Applies bounded retry ONLY for transient retryable errors (NEVER retries auth or bad request).
-   * - Falls back strictly to an independent, distinct provider (NEVER self-fallback).
-   * - Throws an explicit error when fallback is unconfigured (NEVER fabricates success output).
-   * - Records metering with costStatus='UNKNOWN' & estimatedCostMinor=null (NOT 0) when pricing is absent.
+   * - Enforces total wall-clock execution deadline across retries & fallback.
+   * - Records per-attempt rows in request_attempts when a matching RequestRecord exists.
+   * - Classifies provider errors (auth, customer auth, rate limit, server, timeout, network, bad request).
+   * - NEVER retries or falls back on customer auth errors or uncertain upstream outcomes!
+   * - Falls back strictly to an independent, distinct provider when eligible.
+   * - Telemetry/audit bookkeeping failures are logged visibly and NEVER repeat a provider call.
    */
   public async executeWithRoutingAndFallback(
     input: RoutedExecutionInput,
   ): Promise<RoutedExecutionResult> {
     const startedAt = Date.now();
+    const totalDeadlineMs = Math.max(100, input.totalDeadlineMs ?? DEFAULT_TOTAL_DEADLINE_MS);
+    const deadlineAt = startedAt + totalDeadlineMs;
     const sleepFn = input.sleepFn ?? defaultSleep;
     const boundedMaxRetries = Math.min(Math.max(input.maxRetries ?? 1, 0), MAX_BOUNDED_RETRIES);
     const allowFallback = input.allowCrossProviderFallback !== false;
 
     const primary = this.resolvePrimaryAdapter(input.preferredProviderCode);
-    const primaryModel = input.modelCode ?? primary.defaultModel ?? 'default';
+    const primaryModel = input.modelCode ?? primary.defaultModel ?? '';
+    if (!primaryModel) {
+      throw new AppError(400, 'UPSTREAM_BAD_REQUEST', 'No model ID specified for routing.');
+    }
+
+    const existingRecord = await this.store.findRequestRecordById(input.requestId).catch(() => null);
+    const hasRequestRecord = existingRecord !== null;
 
     let attemptCount = 0;
     let lastError = null as ReturnType<typeof classifyProviderError> | null;
 
     for (let attempt = 0; attempt <= boundedMaxRetries; attempt += 1) {
+      if (Date.now() >= deadlineAt) {
+        if (!lastError) {
+          lastError = classifyProviderError(
+            Object.assign(new Error(`Router deadline (${totalDeadlineMs}ms) exceeded before dispatch.`), {
+              name: 'TimeoutError',
+            }),
+            primary.providerCode,
+            [],
+            { upstreamModelId: primaryModel, dispatched: false },
+          );
+        }
+        break;
+      }
+
       attemptCount += 1;
+      const attemptStartedAt = Date.now();
+      const attemptId = await this.tryStartAttempt({
+        hasRequestRecord,
+        requestRecordId: input.requestId,
+        attemptNumber: attemptCount,
+        providerCode: primary.providerCode,
+        upstreamModelId: primaryModel,
+        onLogError: input.onLogError,
+      });
+
+      const deadlineGuard = createDeadlineSignal(deadlineAt, input.signal);
       try {
         const response = await primary.chatComplete({
           requestId: input.requestId,
@@ -330,8 +529,29 @@ export class RoutingOrchestratorService {
           messages: input.messages,
           maxOutputTokens: input.maxOutputTokens,
           stream: false,
-          signal: input.signal,
+          signal: deadlineGuard.signal,
         });
+
+        const acqCost = computeAcquisitionCostMinor(
+          response.usage.inputTokens,
+          response.usage.outputTokens,
+          input.providerAcquisitionCosts?.[primary.providerCode],
+        );
+        await this.tryFinishAttempt(
+          attemptId,
+          {
+            outcome: 'SUCCESS',
+            providerRequestId: response.providerRequestIdReported ?? null,
+            inputTokens: response.usage.inputTokens,
+            outputTokens: response.usage.outputTokens,
+            providerCostMinor: acqCost.costMinor,
+            providerCostCurrency: acqCost.currency,
+            errorCode: null,
+            httpStatus: 200,
+            latencyMs: Date.now() - attemptStartedAt,
+          },
+          input.onLogError,
+        );
 
         const pricingForPrimary =
           input.pricingByProvider?.[primary.providerCode] ?? input.pricing ?? null;
@@ -361,7 +581,7 @@ export class RoutingOrchestratorService {
           succeeded: true,
           recordedAt: new Date().toISOString(),
         };
-        await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry);
+        await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry, input.onLogError);
 
         return {
           response,
@@ -372,24 +592,71 @@ export class RoutingOrchestratorService {
           telemetry,
         };
       } catch (err) {
-        lastError = classifyProviderError(err, primary.providerCode);
-        // Never retry auth errors or bad requests
-        if (!lastError.retryable || attempt >= boundedMaxRetries) {
+        lastError = classifyProviderError(err, primary.providerCode, [], {
+          upstreamModelId: primaryModel,
+        });
+        const attemptOutcome = lastError.outcomeUncertain
+          ? 'UNCERTAIN'
+          : lastError.dispatched === false && deadlineGuard.expired()
+            ? 'ABORTED'
+            : 'FAILED';
+        await this.tryFinishAttempt(
+          attemptId,
+          {
+            outcome: attemptOutcome,
+            providerRequestId: lastError.providerRequestId ?? null,
+            inputTokens: null,
+            outputTokens: null,
+            providerCostMinor: null,
+            providerCostCurrency: null,
+            errorCode: lastError.code,
+            httpStatus: lastError.httpStatus,
+            latencyMs: Date.now() - attemptStartedAt,
+          },
+          input.onLogError,
+        );
+
+        // STRICT Phase 1 Rules: NEVER retry customer auth errors, uncertain outcomes, or non-retryable errors.
+        if (
+          lastError.isCustomerAuth ||
+          lastError.outcomeUncertain ||
+          !lastError.retryable ||
+          attempt >= boundedMaxRetries
+        ) {
           break;
         }
-        await sleepFn(Math.min(50 * (attempt + 1), 500));
+
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) break;
+
+        const baseBackoffMs = Math.min(50 * (attempt + 1), 500);
+        const waitMs =
+          lastError.retryAfterMs !== null ? lastError.retryAfterMs : baseBackoffMs;
+        if (waitMs >= remainingMs) {
+          // Do not sleep past total deadline; evaluate fallback (if eligible) or exit cleanly.
+          break;
+        }
+        await sleepFn(waitMs);
+      } finally {
+        deadlineGuard.cleanup();
       }
     }
 
-    // Primary exhausted (or hit non-retryable error). Evaluate independent distinct fallback.
     const primaryErr = lastError!;
-    const fallbackAdapter = allowFallback
+    const canEvaluateFallback =
+      allowFallback &&
+      !primaryErr.isCustomerAuth &&
+      !primaryErr.outcomeUncertain &&
+      primaryErr.fallbackEligible &&
+      Date.now() < deadlineAt;
+
+    const fallbackAdapter = canEvaluateFallback
       ? this.resolveDistinctFallbackAdapter(primary.providerCode, input.fallbackProviderCode)
       : null;
 
     if (!fallbackAdapter) {
       const explicitCode: NormalizedProviderErrorCode =
-        allowFallback && !input.fallbackProviderCode
+        canEvaluateFallback && !input.fallbackProviderCode
           ? 'FALLBACK_NOT_CONFIGURED'
           : primaryErr.code;
 
@@ -398,7 +665,7 @@ export class RoutingOrchestratorService {
         correlationId: input.correlationId,
         providerCode: primary.providerCode,
         modelCode: primaryModel,
-        upstreamModelId: null,
+        upstreamModelId: primaryErr.upstreamModelId ?? null,
         latencyMs: Date.now() - startedAt,
         attemptCount,
         fallbackUsed: false,
@@ -413,39 +680,61 @@ export class RoutingOrchestratorService {
         succeeded: false,
         recordedAt: new Date().toISOString(),
       };
-      await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry);
+      await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry, input.onLogError);
 
       const safeReason = redactSecrets(primaryErr.message);
       const isSelfFallbackAttempt =
         input.fallbackProviderCode !== undefined &&
         input.fallbackProviderCode === primary.providerCode;
       const appCode =
-        isSelfFallbackAttempt || (allowFallback && !input.fallbackProviderCode && explicitCode === 'FALLBACK_NOT_CONFIGURED')
+        isSelfFallbackAttempt ||
+        (canEvaluateFallback && !input.fallbackProviderCode && explicitCode === 'FALLBACK_NOT_CONFIGURED')
           ? 'FALLBACK_NOT_CONFIGURED'
           : primaryErr.code === 'UPSTREAM_NETWORK_UNCERTAIN'
             ? 'UPSTREAM_NETWORK_ERROR'
             : primaryErr.code;
 
+      const message = primaryErr.outcomeUncertain
+        ? `Primary provider "${primary.providerCode}" ended with uncertain outcome (${primaryErr.code}: ${safeReason}). Automatic retry and fallback were halted to prevent duplicate billing or side effects.`
+        : isSelfFallbackAttempt
+          ? `Primary provider "${primary.providerCode}" failed (${primaryErr.code}) and self-fallback to the same provider is forbidden.`
+          : !primaryErr.fallbackEligible || primaryErr.isCustomerAuth
+            ? `Primary provider "${primary.providerCode}" failed (${primaryErr.code}: ${safeReason}). Fallback is not permitted for this error class.`
+            : Date.now() >= deadlineAt
+              ? `Primary provider "${primary.providerCode}" failed (${primaryErr.code}: ${safeReason}) and total router deadline (${totalDeadlineMs}ms) was exceeded.`
+              : `Primary provider "${primary.providerCode}" failed (${primaryErr.code}: ${safeReason}) and no independent fallback provider is configured.`;
+
       throw new AppError(
         mapNormalizedCodeToHttpStatus(appCode === 'FALLBACK_NOT_CONFIGURED' ? primaryErr.code : appCode),
         mapNormalizedCodeToErrorCode(appCode),
-        isSelfFallbackAttempt
-          ? `Primary provider "${primary.providerCode}" failed (${primaryErr.code}) and self-fallback to the same provider is forbidden.`
-          : `Primary provider "${primary.providerCode}" failed (${primaryErr.code}: ${safeReason}) and no independent fallback provider is configured.`,
+        message,
         {
           primaryProviderCode: primary.providerCode,
           primaryErrorCode: primaryErr.code,
           retryable: primaryErr.retryable,
+          fallbackEligible: primaryErr.fallbackEligible,
           outcomeUncertain: primaryErr.outcomeUncertain,
+          isCustomerAuth: primaryErr.isCustomerAuth,
           attemptCount,
           fallbackConfigured: false,
         },
       );
     }
 
-    // Attempt distinct independent fallback provider (single bounded call — no infinite loop)
+    // Attempt distinct independent fallback provider (single bounded call within remaining deadline)
     const fallbackModel = input.fallbackModelCode ?? fallbackAdapter.defaultModel ?? primaryModel;
     attemptCount += 1;
+    const fallbackStartedAt = Date.now();
+    const fallbackAttemptId = await this.tryStartAttempt({
+      hasRequestRecord,
+      requestRecordId: input.requestId,
+      attemptNumber: attemptCount,
+      providerCode: fallbackAdapter.providerCode,
+      upstreamModelId: fallbackModel,
+      onLogError: input.onLogError,
+    });
+    const fallbackDeadline = createDeadlineSignal(deadlineAt, input.signal);
+
     try {
       const response = await fallbackAdapter.chatComplete({
         requestId: input.requestId,
@@ -454,8 +743,29 @@ export class RoutingOrchestratorService {
         messages: input.messages,
         maxOutputTokens: input.maxOutputTokens,
         stream: false,
-        signal: input.signal,
+        signal: fallbackDeadline.signal,
       });
+
+      const acqCost = computeAcquisitionCostMinor(
+        response.usage.inputTokens,
+        response.usage.outputTokens,
+        input.providerAcquisitionCosts?.[fallbackAdapter.providerCode],
+      );
+      await this.tryFinishAttempt(
+        fallbackAttemptId,
+        {
+          outcome: 'SUCCESS',
+          providerRequestId: response.providerRequestIdReported ?? null,
+          inputTokens: response.usage.inputTokens,
+          outputTokens: response.usage.outputTokens,
+          providerCostMinor: acqCost.costMinor,
+          providerCostCurrency: acqCost.currency,
+          errorCode: null,
+          httpStatus: 200,
+          latencyMs: Date.now() - fallbackStartedAt,
+        },
+        input.onLogError,
+      );
 
       const pricingForFallback =
         input.pricingByProvider?.[fallbackAdapter.providerCode] ?? null;
@@ -485,7 +795,7 @@ export class RoutingOrchestratorService {
         succeeded: true,
         recordedAt: new Date().toISOString(),
       };
-      await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry);
+      await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry, input.onLogError);
 
       return {
         response,
@@ -496,13 +806,31 @@ export class RoutingOrchestratorService {
         telemetry,
       };
     } catch (fallbackRawErr) {
-      const fallbackErr = classifyProviderError(fallbackRawErr, fallbackAdapter.providerCode);
+      const fallbackErr = classifyProviderError(fallbackRawErr, fallbackAdapter.providerCode, [], {
+        upstreamModelId: fallbackModel,
+      });
+      await this.tryFinishAttempt(
+        fallbackAttemptId,
+        {
+          outcome: fallbackErr.outcomeUncertain ? 'UNCERTAIN' : 'FAILED',
+          providerRequestId: fallbackErr.providerRequestId ?? null,
+          inputTokens: null,
+          outputTokens: null,
+          providerCostMinor: null,
+          providerCostCurrency: null,
+          errorCode: fallbackErr.code,
+          httpStatus: fallbackErr.httpStatus,
+          latencyMs: Date.now() - fallbackStartedAt,
+        },
+        input.onLogError,
+      );
+
       const telemetry: RouterExecutionTelemetry = {
         requestId: input.requestId,
         correlationId: input.correlationId,
         providerCode: fallbackAdapter.providerCode,
         modelCode: fallbackModel,
-        upstreamModelId: null,
+        upstreamModelId: fallbackErr.upstreamModelId ?? null,
         latencyMs: Date.now() - startedAt,
         attemptCount,
         fallbackUsed: true,
@@ -517,7 +845,7 @@ export class RoutingOrchestratorService {
         succeeded: false,
         recordedAt: new Date().toISOString(),
       };
-      await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry);
+      await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry, input.onLogError);
 
       const safeErrCode =
         fallbackErr.code === 'UPSTREAM_NETWORK_UNCERTAIN' ? 'UPSTREAM_NETWORK_ERROR' : fallbackErr.code;
@@ -535,6 +863,8 @@ export class RoutingOrchestratorService {
           outcomeUncertain: primaryErr.outcomeUncertain || fallbackErr.outcomeUncertain,
         },
       );
+    } finally {
+      fallbackDeadline.cleanup();
     }
   }
 
@@ -563,14 +893,14 @@ export class RoutingOrchestratorService {
       return { request: existing, replayed: true };
     }
 
-    const wallet = await this.store.findWalletByUserId(input.userId, 'IRR_TOMAN');
-    if (!wallet) throw new AppError(404, 'NOT_FOUND', 'User wallet not found.');
-
     const { model, pricing } = await this.models.resolveModelAndPricing({
       modelCode: input.modelCode,
       profile: input.profile,
       requiresVision: input.requiresVision,
     });
+
+    const wallet = await this.store.findWalletByUserId(input.userId, pricing.currency);
+    if (!wallet) throw new AppError(404, 'NOT_FOUND', 'User wallet not found.');
 
     const estimatedCostMinor = this.models.estimateWorstCaseCostMinor({
       inputTokens: input.estimatedInputTokens,
@@ -590,7 +920,7 @@ export class RoutingOrchestratorService {
         correlationId: input.correlationId,
         channel: input.channel,
         state: 'CREATED',
-        currency: 'IRR_TOMAN',
+        currency: pricing.currency,
         estimatedCostMinor: reserveAmount,
         reservedAmountMinor: 0n,
         settledAmountMinor: null,
@@ -764,6 +1094,61 @@ export class RoutingOrchestratorService {
       policy,
     };
   }
+
+  /**
+   * Resolves ordered candidate routes from model_routes (if configured for this model),
+   * verifying each route has a ready adapter that explicitly supports the upstream model ID.
+   * Never silently falls back to an adapter's default model.
+   */
+  public async resolveExecutableRoutesForModel(
+    modelId: string,
+    modelCode: string,
+  ): Promise<
+    Array<{
+      providerCode: string;
+      upstreamModelId: string;
+      priority: number;
+      providerInputCost: bigint | null;
+      providerOutputCost: bigint | null;
+      providerCostCurrency: string | null;
+      commerciallyApproved: boolean;
+    }>
+  > {
+    const dbRoutes = await this.store.listRoutesByModelId(modelId);
+    if (dbRoutes.length > 0) {
+      const eligible = [];
+      for (const route of dbRoutes) {
+        if (!route.enabled) continue;
+        const adapter = this.providers.getReadyAdapter(route.providerCode);
+        if (!adapter) continue;
+        if (!adapterSupportsModel(adapter, route.upstreamModelId)) continue;
+        eligible.push({
+          providerCode: route.providerCode,
+          upstreamModelId: route.upstreamModelId,
+          priority: route.priority,
+          providerInputCost: route.providerInputCost,
+          providerOutputCost: route.providerOutputCost,
+          providerCostCurrency: route.providerCostCurrency,
+          commerciallyApproved: route.commerciallyApprovedAt !== null,
+        });
+      }
+      return eligible;
+    }
+
+    // No explicit model_routes rows seeded yet: match strictly by adapter explicit model support.
+    return this.providers
+      .listReadyAdapters()
+      .filter((adapter) => adapterSupportsModel(adapter, modelCode))
+      .map((adapter, idx) => ({
+        providerCode: adapter.providerCode,
+        upstreamModelId: adapter.supportedModelMap?.[modelCode] ?? modelCode,
+        priority: (idx + 1) * 100,
+        providerInputCost: null,
+        providerOutputCost: null,
+        providerCostCurrency: null,
+        commerciallyApproved: false,
+      }));
+  }
 }
 
 export function registerRoutingRoutes(
@@ -861,13 +1246,39 @@ export function registerRoutingRoutes(
         });
       }
 
-      const idemKey =
-        (req.headers['idempotency-key'] as string | undefined) ??
-        data.idempotencyKey ??
-        crypto.randomUUID();
-      const { request } = await orchestrator.createAndReserveRequest({
+      const headerIdemKey =
+        typeof req.headers['idempotency-key'] === 'string'
+          ? req.headers['idempotency-key'].trim()
+          : undefined;
+      const providedIdemKey = headerIdemKey || data.idempotencyKey;
+
+      // Require Idempotency-Key for API-key authenticated requests to guarantee duplicate-dispatch safety.
+      if (req.auth?.authType === 'api_key' && !providedIdemKey) {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          'Idempotency-Key header (or idempotencyKey field) is required for API-key authenticated requests.',
+        );
+      }
+
+      // Resolve eligible provider routes strictly from DB model_routes + adapter capability check.
+      const routes = await orchestrator.resolveExecutableRoutesForModel(model.id, model.code);
+      const primaryRoute = routes[0];
+      if (!primaryRoute) {
+        throw new AppError(
+          503,
+          'PROVIDER_NOT_CONNECTED',
+          `No ready provider route supports model "${model.code}".`,
+          { modelCode: model.code },
+        );
+      }
+      const fallbackRoute = routes.find((r) => r.providerCode !== primaryRoute.providerCode);
+
+      const idemKey = providedIdemKey ?? crypto.randomUUID();
+      const { request, replayed } = await orchestrator.createAndReserveRequest({
         userId: req.auth!.userId,
-        channel: 'CHAT',
+        apiKeyId: req.auth!.apiKeyId ?? null,
+        channel: req.auth?.authType === 'api_key' ? 'DEVELOPER_API' : 'CHAT',
         idempotencyKey: idemKey,
         correlationId: req.correlationId,
         profile: data.profile,
@@ -877,10 +1288,34 @@ export function registerRoutingRoutes(
         requiresVision: imageCount > 0,
       });
 
+      // Single-flight duplicate-dispatch protection: NEVER dispatch a second time for an already-submitted or finished request.
+      if (
+        replayed &&
+        [
+          'PROVIDER_SUBMITTED',
+          'STREAMING',
+          'COMPLETED',
+          'SETTLED',
+          'RELEASED',
+          'UNKNOWN_REQUIRES_RECONCILIATION',
+        ].includes(request.state)
+      ) {
+        return reply.status(409).send({
+          error: {
+            code: 'IDEMPOTENCY_CONFLICT',
+            message: `Request for this idempotency key is already in state "${request.state}" and will not be dispatched again.`,
+            requestId: request.id,
+            state: request.state,
+            correlationId: req.correlationId,
+          },
+        });
+      }
+
       await orchestrator.transitionRequestState(request.id, 'PROVIDER_SUBMITTED');
 
+      let providerResult: RoutedExecutionResult | null = null;
       try {
-        const result = await orchestrator.executeWithRoutingAndFallback({
+        providerResult = await orchestrator.executeWithRoutingAndFallback({
           requestId: request.id,
           correlationId: req.correlationId,
           actorUserId: req.auth!.userId,
@@ -890,9 +1325,22 @@ export function registerRoutingRoutes(
           })),
           maxOutputTokens: data.maxOutputTokens,
           modelCode: data.modelCode ?? model.code,
-          preferredProviderCode: data.providerCode,
-          allowCrossProviderFallback: policy.allowCrossProviderFallback,
+          preferredProviderCode: primaryRoute.providerCode,
+          fallbackProviderCode: fallbackRoute?.providerCode,
+          fallbackModelCode: fallbackRoute?.upstreamModelId,
+          allowCrossProviderFallback: policy.allowCrossProviderFallback && Boolean(fallbackRoute),
           maxRetries: policy.maxRetries,
+          totalDeadlineMs: policy.timeoutMs,
+          providerAcquisitionCosts: Object.fromEntries(
+            routes.map((r) => [
+              r.providerCode,
+              {
+                inputCostPer1MMinor: r.providerInputCost,
+                outputCostPer1MMinor: r.providerOutputCost,
+                currency: r.providerCostCurrency,
+              },
+            ]),
+          ),
           pricing: {
             inputPricePer1MMinor: pricing.inputPricePer1MMinor,
             outputPricePer1MMinor: pricing.outputPricePer1MMinor,
@@ -900,48 +1348,9 @@ export function registerRoutingRoutes(
             currency: pricing.currency,
           },
         });
-
-        await orchestrator.transitionRequestState(request.id, 'COMPLETED', {
-          providerRequestId: result.response.providerRequestId,
-        });
-
-        if (result.telemetry.estimatedCostMinor !== null) {
-          await orchestrator.getLedgerService().settleRequest(
-            {
-              requestRecordId: request.id,
-              actualCostMinor: result.telemetry.estimatedCostMinor,
-              idempotencyKey: `settle:${idemKey}`,
-              reason: `Settled via ${result.providerCode}`,
-            },
-            {
-              actorUserId: req.auth!.userId,
-              correlationId: req.correlationId,
-            },
-          );
-        }
-
-        return reply.status(200).send({
-          requestId: request.id,
-          providerCode: result.providerCode,
-          modelCode: result.response.upstreamModelId,
-          fallbackUsed: result.fallbackUsed,
-          fallbackFromProvider: result.fallbackFromProvider,
-          attemptCount: result.attemptCount,
-          outputText: result.response.outputText,
-          finishReason: result.response.finishReason,
-          usage: result.response.usage,
-          latencyMs: result.telemetry.latencyMs,
-          costStatus: result.telemetry.costStatus,
-          estimatedCostMinor:
-            result.telemetry.estimatedCostMinor !== null
-              ? result.telemetry.estimatedCostMinor.toString()
-              : null,
-          correlationId: req.correlationId,
-        });
       } catch (err) {
         const isUncertain =
-          err instanceof AppError &&
-          err.details?.outcomeUncertain === true;
+          err instanceof AppError && err.details?.outcomeUncertain === true;
         if (isUncertain) {
           await orchestrator.markProviderOutcomeUnknown(
             request.id,
@@ -967,6 +1376,80 @@ export function registerRoutingRoutes(
         }
         throw err;
       }
+
+      // Provider call SUCCEEDED. From this point onward, NEVER release reservation or repeat the provider call!
+      // Preserve and return the successful provider response even if internal bookkeeping/settlement fails.
+      let financialState: 'SETTLED' | 'RECONCILIATION_REQUIRED' = 'SETTLED';
+      try {
+        await orchestrator.transitionRequestState(request.id, 'COMPLETED', {
+          providerRequestId: providerResult.response.providerRequestIdReported ?? undefined,
+        });
+
+        if (providerResult.telemetry.estimatedCostMinor !== null) {
+          await orchestrator.getLedgerService().settleRequest(
+            {
+              requestRecordId: request.id,
+              actualCostMinor: providerResult.telemetry.estimatedCostMinor,
+              idempotencyKey: `settle:${idemKey}`,
+              reason: `Settled via ${providerResult.providerCode}`,
+              usage: {
+                inputTokens: providerResult.response.usage.inputTokens,
+                outputTokens: providerResult.response.usage.outputTokens,
+                totalTokens: providerResult.response.usage.totalTokens,
+                ttftMs: providerResult.response.ttftMs,
+                totalLatencyMs: providerResult.response.totalLatencyMs,
+                meteringStatus: providerResult.response.usage.meteringStatus,
+              },
+            },
+            {
+              actorUserId: req.auth!.userId,
+              correlationId: req.correlationId,
+            },
+          );
+        } else {
+          financialState = 'RECONCILIATION_REQUIRED';
+        }
+      } catch (settlementErr) {
+        financialState = 'RECONCILIATION_REQUIRED';
+        req.log.error(
+          {
+            requestId: request.id,
+            correlationId: req.correlationId,
+            error: settlementErr instanceof Error ? redactSecrets(settlementErr.message) : 'settlement_error',
+          },
+          'Provider succeeded but settlement/bookkeeping failed; marking for reconciliation without dropping response',
+        );
+        await orchestrator
+          .markProviderOutcomeUnknown(
+            request.id,
+            `Provider succeeded but internal settlement failed: ${settlementErr instanceof Error ? redactSecrets(settlementErr.message) : 'unknown'}`,
+            { actorUserId: req.auth!.userId, correlationId: req.correlationId },
+          )
+          .catch(() => {
+            // Keep response intact even if reconciliation transition fails.
+          });
+      }
+
+      return reply.status(200).send({
+        requestId: request.id,
+        providerCode: providerResult.providerCode,
+        modelCode: providerResult.response.upstreamModelId,
+        fallbackUsed: providerResult.fallbackUsed,
+        fallbackFromProvider: providerResult.fallbackFromProvider,
+        attemptCount: providerResult.attemptCount,
+        outputText: providerResult.response.outputText,
+        finishReason: providerResult.response.finishReason,
+        usage: providerResult.response.usage,
+        latencyMs: providerResult.telemetry.latencyMs,
+        costStatus: providerResult.telemetry.costStatus,
+        financialState,
+        estimatedCostMinor:
+          providerResult.telemetry.estimatedCostMinor !== null
+            ? providerResult.telemetry.estimatedCostMinor.toString()
+            : null,
+        currency: request.currency,
+        correlationId: req.correlationId,
+      });
     },
   );
 

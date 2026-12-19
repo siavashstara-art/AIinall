@@ -27,6 +27,47 @@ const updateApiKeySchema = z.object({
     .optional(),
 });
 
+/**
+ * Single-instance in-memory sliding-window RPM limiter for API keys.
+ * LIMITATION: Enforces limits per Node.js process only (no Redis / distributed store).
+ * Multi-instance deployments require an external shared limiter or sticky routing.
+ */
+export class ApiKeyRateLimiter {
+  private readonly hitsByKeyId = new Map<string, number[]>();
+
+  constructor(private readonly windowMs = 60_000) {}
+
+  public checkAndConsume(apiKeyId: string, limitRpm: number, nowMs = Date.now()): {
+    allowed: boolean;
+    remaining: number;
+    retryAfterMs: number;
+  } {
+    const safeLimit = Math.max(1, limitRpm);
+    const cutoff = nowMs - this.windowMs;
+    const prev = this.hitsByKeyId.get(apiKeyId) ?? [];
+    const active = prev.filter((ts) => ts > cutoff);
+
+    if (active.length >= safeLimit) {
+      const oldest = active[0] ?? nowMs;
+      const retryAfterMs = Math.max(0, oldest + this.windowMs - nowMs);
+      this.hitsByKeyId.set(apiKeyId, active);
+      return { allowed: false, remaining: 0, retryAfterMs };
+    }
+
+    active.push(nowMs);
+    this.hitsByKeyId.set(apiKeyId, active);
+    return { allowed: true, remaining: Math.max(0, safeLimit - active.length), retryAfterMs: 0 };
+  }
+
+  public reset(apiKeyId?: string): void {
+    if (apiKeyId) {
+      this.hitsByKeyId.delete(apiKeyId);
+    } else {
+      this.hitsByKeyId.clear();
+    }
+  }
+}
+
 export class ApiKeysService {
   constructor(
     private readonly store: DataStore,

@@ -3,6 +3,7 @@ import type { AuditLogService } from '../audit-logs/service.js';
 import type { AppConfig } from '../configuration/env.js';
 import { AppError } from '../configuration/errors.js';
 import { ROLE_CODES } from '../database/seeds.js';
+import { ApiKeyRateLimiter } from '../api-keys/index.js';
 import type { DataStore, UserEntity } from '../database/types.js';
 import { generateOpaqueToken, hashPassword, hashSecretToken, verifyPassword } from './crypto.js';
 
@@ -29,11 +30,16 @@ export interface RequestMeta {
 }
 
 export class AuthenticationService {
+  private readonly apiKeyLimiter: ApiKeyRateLimiter;
+
   constructor(
     private readonly store: DataStore,
     private readonly audit: AuditLogService,
     private readonly config: AppConfig,
-  ) {}
+    apiKeyLimiter?: ApiKeyRateLimiter,
+  ) {
+    this.apiKeyLimiter = apiKeyLimiter ?? new ApiKeyRateLimiter();
+  }
 
   public async register(
     input: { email: string; password: string; displayName: string; locale?: 'fa' | 'ar' | 'en' | 'es' | 'fr' },
@@ -246,12 +252,71 @@ export class AuthenticationService {
 
   public authenticate = async (req: FastifyRequest, _reply: FastifyReply): Promise<void> => {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      throw new AppError(401, 'UNAUTHORIZED', 'Missing Bearer session token.');
+    const xApiKeyHeader = req.headers['x-api-key'];
+    const xApiKey = typeof xApiKeyHeader === 'string' ? xApiKeyHeader.trim() : '';
+
+    let rawToken = '';
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      rawToken = authHeader.slice('Bearer '.length).trim();
+    } else if (xApiKey) {
+      rawToken = xApiKey;
+    } else {
+      throw new AppError(401, 'UNAUTHORIZED', 'Missing Bearer session token or API key.');
     }
-    const rawToken = authHeader.slice('Bearer '.length).trim();
+
     if (!rawToken) {
-      throw new AppError(401, 'UNAUTHORIZED', 'Empty Bearer session token.');
+      throw new AppError(401, 'UNAUTHORIZED', 'Empty authentication token.');
+    }
+
+    // Developer API key authentication path (tvn_live_...)
+    if (rawToken.startsWith('tvn_live_')) {
+      const keyHash = hashSecretToken(rawToken, this.config.sessionSecret);
+      const apiKey = await this.store.findApiKeyByHash(keyHash);
+      if (!apiKey) {
+        throw new AppError(401, 'UNAUTHORIZED', 'API key is invalid.');
+      }
+      if (apiKey.status !== 'ACTIVE' || apiKey.revokedAt !== null) {
+        throw new AppError(401, 'UNAUTHORIZED', `API key is ${apiKey.status.toLowerCase()} or revoked.`);
+      }
+      if (apiKey.expiresAt !== null && apiKey.expiresAt.getTime() <= Date.now()) {
+        throw new AppError(401, 'UNAUTHORIZED', 'API key has expired.');
+      }
+
+      const user = await this.store.findUserById(apiKey.userId);
+      if (!user || !user.isActive) {
+        throw new AppError(401, 'UNAUTHORIZED', 'API key owner account is inactive or unavailable.');
+      }
+
+      const rateCheck = this.apiKeyLimiter.checkAndConsume(apiKey.id, apiKey.rateLimitRpm);
+      if (!rateCheck.allowed) {
+        throw new AppError(
+          429,
+          'RATE_LIMITED',
+          `API key rate limit exceeded (${apiKey.rateLimitRpm} requests/min).`,
+          { retryAfterMs: rateCheck.retryAfterMs, apiKeyId: apiKey.id },
+        );
+      }
+
+      const [roles, permissions] = await Promise.all([
+        this.store.getUserRoleCodes(user.id),
+        this.store.getUserPermissionCodes(user.id),
+      ]);
+
+      req.auth = {
+        userId: user.id,
+        email: user.email,
+        sessionId: `api_key:${apiKey.id}`,
+        authType: 'api_key',
+        apiKeyId: apiKey.id,
+        roles,
+        permissions,
+      };
+      return;
+    }
+
+    // Reject x-api-key header if it does not carry a valid tvn_live_ prefix
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Invalid API key format.');
     }
 
     const tokenHash = hashSecretToken(rawToken, this.config.sessionSecret);
@@ -274,6 +339,8 @@ export class AuthenticationService {
       userId: user.id,
       email: user.email,
       sessionId: session.id,
+      authType: 'session',
+      apiKeyId: null,
       roles,
       permissions,
     };

@@ -318,15 +318,16 @@ describe('AI Router — Script 2: Provider Management, Fallback, Security & Mete
     }
   });
 
-  it('5. [MOCK NETWORK] Self-fallback to same provider is strictly forbidden; missing fallback returns explicit error (no fake success)', async () => {
+  it('5. [MOCK NETWORK] Self-fallback is forbidden on eligible errors; HTTP 500 halts retry/fallback as uncertain outcome (Phase 1 tightened expectation)', async () => {
     const ctx = await createRouterTestContext();
     try {
-      const solo = new MockProviderAdapter('solo-provider', 'solo-model', async () => {
-        const err = new Error('HTTP 500 internal error') as Error & { status: number };
-        err.status = 500;
+      // Phase 1 Rule C: 503 is fallback-eligible; test self-fallback rejection & missing-fallback error with 503.
+      const solo503 = new MockProviderAdapter('solo-provider', 'solo-model', async () => {
+        const err = new Error('HTTP 503 Service Unavailable') as Error & { status: number };
+        err.status = 503;
         throw err;
       });
-      ctx.services.providers.register(solo);
+      ctx.services.providers.register(solo503);
 
       // Attempt explicit self-fallback
       await assert.rejects(
@@ -346,7 +347,7 @@ describe('AI Router — Script 2: Provider Management, Fallback, Security & Mete
           err.code === 'FALLBACK_NOT_CONFIGURED' &&
           err.message.includes('self-fallback'),
       );
-      assert.equal(solo.callCount, 1, 'Self-fallback must never re-invoke the same provider');
+      assert.equal(solo503.callCount, 1, 'Self-fallback must never re-invoke the same provider');
 
       // Missing fallback with no second provider registered
       await assert.rejects(
@@ -365,6 +366,38 @@ describe('AI Router — Script 2: Provider Management, Fallback, Security & Mete
           err.code === 'FALLBACK_NOT_CONFIGURED' &&
           err.details?.fallbackConfigured === false,
       );
+
+      // Phase 1 Rule F: HTTP 500 is ambiguous/uncertain — MUST stop without fallback or retry.
+      const solo500 = new MockProviderAdapter('solo-500', 'solo-model', async () => {
+        const err = new Error('HTTP 500 internal error') as Error & { status: number };
+        err.status = 500;
+        throw err;
+      });
+      const secondary = new MockProviderAdapter('unused-fallback', 'fb-model', async () =>
+        makeMockResponse('unused-fallback', 'fb-model', 'Must never be called after 500'),
+      );
+      ctx.services.providers.register(solo500);
+      ctx.services.providers.register(secondary);
+
+      await assert.rejects(
+        () =>
+          ctx.services.routing.executeWithRoutingAndFallback({
+            requestId: 'req-500-halt',
+            correlationId: 'corr-500-halt',
+            preferredProviderCode: 'solo-500',
+            fallbackProviderCode: 'unused-fallback',
+            maxRetries: 2,
+            messages: [{ role: 'user', content: [{ type: 'text', text: 'test' }] }],
+            maxOutputTokens: 128,
+            sleepFn: fastSleep,
+          }),
+        (err: unknown) =>
+          err instanceof AppError &&
+          err.code === 'UPSTREAM_SERVER_ERROR' &&
+          err.details?.outcomeUncertain === true,
+      );
+      assert.equal(solo500.callCount, 1, 'HTTP 500 must not be retried');
+      assert.equal(secondary.callCount, 0, 'HTTP 500 must not trigger automatic fallback');
     } finally {
       await ctx.app.close();
     }
@@ -501,11 +534,21 @@ describe('AI Router — Script 2: Provider Management, Fallback, Security & Mete
           err.details?.outcomeUncertain === true,
       );
 
-      // Network failure classification
-      const netErr = classifyProviderError(new Error('fetch failed: ECONNREFUSED 10.0.0.1'), 'net-prov');
-      assert.equal(netErr.code, 'UPSTREAM_NETWORK_ERROR');
-      assert.equal(netErr.retryable, true);
-      assert.equal(netErr.outcomeUncertain, true);
+      // Network failure classification (Phase 1 tightened expectations):
+      // ECONNREFUSED is proven pre-dispatch -> retryable=true, outcomeUncertain=false
+      const preDispatchErr = classifyProviderError(new Error('fetch failed: ECONNREFUSED 10.0.0.1'), 'net-prov');
+      assert.equal(preDispatchErr.code, 'UPSTREAM_NETWORK_ERROR');
+      assert.equal(preDispatchErr.retryable, true);
+      assert.equal(preDispatchErr.outcomeUncertain, false);
+
+      // Post-dispatch socket reset (ECONNRESET) -> retryable=false, fallbackEligible=false, outcomeUncertain=true
+      const postDispatchErr = classifyProviderError(new Error('fetch failed: ECONNRESET'), 'net-prov', [], {
+        dispatched: true,
+      });
+      assert.equal(postDispatchErr.code, 'UPSTREAM_NETWORK_ERROR');
+      assert.equal(postDispatchErr.retryable, false);
+      assert.equal(postDispatchErr.fallbackEligible, false);
+      assert.equal(postDispatchErr.outcomeUncertain, true);
 
       const redacted = redactSecrets(
         'Authorization: Bearer sk-abc1234567890xyz url=https://x.invalid?key=AIzaSySecretKey123456',

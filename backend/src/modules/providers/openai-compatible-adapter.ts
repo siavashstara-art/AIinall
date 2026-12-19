@@ -4,6 +4,7 @@ import {
   NormalizedProviderErrorInstance,
   classifyProviderError,
   isPlaceholderSecret,
+  parseRetryAfterMs,
   redactSecrets,
   type ChatCompletionRequest,
   type ChatCompletionResponse,
@@ -191,6 +192,7 @@ function extractHttpError(
   bodyText: string,
   providerCode: string,
   apiKey: string,
+  meta: { upstreamModelId?: string | null; providerRequestId?: string | null; retryAfterMs?: number | null } = {},
 ): NormalizedProviderErrorInstance {
   let detail = bodyText.trim();
   try {
@@ -208,7 +210,12 @@ function extractHttpError(
     status: number;
   };
   err.status = status;
-  return classifyProviderError(err, providerCode, [apiKey]);
+  return classifyProviderError(err, providerCode, [apiKey], {
+    upstreamModelId: meta.upstreamModelId ?? null,
+    providerRequestId: meta.providerRequestId ?? null,
+    retryAfterMs: meta.retryAfterMs ?? null,
+    dispatched: true,
+  });
 }
 
 function createLinkedAbortController(timeoutMs: number, externalSignal?: AbortSignal) {
@@ -309,8 +316,39 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
   }
 
+  public listSupportedModels(): readonly string[] {
+    return Object.freeze([...new Set([this.defaultModel, ...Object.values(this.supportedModelMap)])]);
+  }
+
+  public supportsModel(requestedOrUpstreamModel: string): boolean {
+    if (requestedOrUpstreamModel === this.defaultModel) return true;
+    if (requestedOrUpstreamModel in this.supportedModelMap) return true;
+    return Object.values(this.supportedModelMap).includes(requestedOrUpstreamModel);
+  }
+
+  /**
+   * Resolves a known model code or explicit upstream model ID.
+   * NEVER silently falls back unknown model IDs to defaultModel.
+   */
   public resolveUpstreamModel(requestedCode: string): string {
-    return this.supportedModelMap[requestedCode] ?? this.defaultModel;
+    if (requestedCode === this.defaultModel) return this.defaultModel;
+    const mapped = this.supportedModelMap[requestedCode];
+    if (mapped) return mapped;
+    if (Object.values(this.supportedModelMap).includes(requestedCode)) return requestedCode;
+    throw new NormalizedProviderErrorInstance({
+      code: 'UPSTREAM_BAD_REQUEST',
+      retryable: false,
+      fallbackEligible: false,
+      outcomeUncertain: false,
+      isCustomerAuth: false,
+      dispatched: false,
+      httpStatus: 400,
+      message: `Provider "${this.providerCode}" does not support model "${requestedCode}".`,
+      providerCode: this.providerCode,
+      upstreamModelId: requestedCode,
+      providerRequestId: null,
+      retryAfterMs: null,
+    });
   }
 
   private buildMessagesPayload(request: ChatCompletionRequest) {
@@ -342,15 +380,29 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
       throw new NormalizedProviderErrorInstance({
         code: 'PROVIDER_NOT_CONNECTED',
         retryable: false,
+        fallbackEligible: false,
         outcomeUncertain: false,
+        isCustomerAuth: false,
+        dispatched: false,
         httpStatus: 503,
         message: `Provider "${this.providerCode}" is disabled or incomplete.`,
         providerCode: this.providerCode,
+        upstreamModelId: null,
+        providerRequestId: null,
+        retryAfterMs: null,
       });
     }
 
     const startedAt = Date.now();
     const upstreamModel = this.resolveUpstreamModel(request.upstreamModelId);
+    if (request.signal?.aborted) {
+      throw classifyProviderError(
+        Object.assign(new Error('Request aborted prior to dispatch.'), { name: 'AbortError' }),
+        this.providerCode,
+        [this.apiKey],
+        { upstreamModelId: upstreamModel, dispatched: false },
+      );
+    }
     const messages = this.buildMessagesPayload(request);
     const inputText = request.messages
       .flatMap((m) => m.content)
@@ -379,7 +431,13 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
 
       if (!response.ok) {
         const bodyText = await response.text().catch(() => '');
-        throw extractHttpError(response.status, bodyText, this.providerCode, this.apiKey);
+        const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+        const reqId = response.headers?.get?.('x-request-id') ?? null;
+        throw extractHttpError(response.status, bodyText, this.providerCode, this.apiKey, {
+          upstreamModelId: upstreamModel,
+          providerRequestId: reqId,
+          retryAfterMs,
+        });
       }
 
       const payload = (await response.json()) as Record<string, unknown>;
@@ -393,11 +451,17 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
       if (!outputText) {
         throw new NormalizedProviderErrorInstance({
           code: 'UPSTREAM_UNAVAILABLE',
-          retryable: true,
+          retryable: false,
+          fallbackEligible: false,
           outcomeUncertain: true,
+          isCustomerAuth: false,
+          dispatched: true,
           httpStatus: 502,
           message: `Provider "${this.providerCode}" returned an empty completion.`,
           providerCode: this.providerCode,
+          upstreamModelId: upstreamModel,
+          providerRequestId: typeof payload.id === 'string' ? payload.id : null,
+          retryAfterMs: null,
         });
       }
 
@@ -405,11 +469,11 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
       const usage = extractOpenAIUsage(payload, inputText, outputText);
       this.lastVerifiedAt = new Date().toISOString();
 
+      const reportedId =
+        typeof payload.id === 'string' && payload.id.trim() ? payload.id.trim() : null;
       return {
-        providerRequestId:
-          typeof payload.id === 'string' && payload.id.trim()
-            ? payload.id.trim()
-            : `${this.providerCode}-${crypto.randomUUID()}`,
+        providerRequestId: reportedId ?? `${this.providerCode}-no-id-${crypto.randomUUID()}`,
+        providerRequestIdReported: reportedId,
         upstreamModelId:
           typeof payload.model === 'string' && payload.model.trim()
             ? payload.model.trim()
@@ -426,9 +490,15 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
           `Provider "${this.providerCode}" timed out after ${this.timeoutMs}ms.`,
         );
         timeoutErr.name = 'TimeoutError';
-        throw classifyProviderError(timeoutErr, this.providerCode, [this.apiKey]);
+        throw classifyProviderError(timeoutErr, this.providerCode, [this.apiKey], {
+          upstreamModelId: upstreamModel,
+          dispatched: true,
+        });
       }
-      throw classifyProviderError(err, this.providerCode, [this.apiKey]);
+      throw classifyProviderError(err, this.providerCode, [this.apiKey], {
+        upstreamModelId: upstreamModel,
+        dispatched: true,
+      });
     } finally {
       linked.cleanup();
     }
@@ -439,14 +509,28 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
       throw new NormalizedProviderErrorInstance({
         code: 'PROVIDER_NOT_CONNECTED',
         retryable: false,
+        fallbackEligible: false,
         outcomeUncertain: false,
+        isCustomerAuth: false,
+        dispatched: false,
         httpStatus: 503,
         message: `Provider "${this.providerCode}" is disabled or incomplete.`,
         providerCode: this.providerCode,
+        upstreamModelId: null,
+        providerRequestId: null,
+        retryAfterMs: null,
       });
     }
 
     const upstreamModel = this.resolveUpstreamModel(request.upstreamModelId);
+    if (request.signal?.aborted) {
+      throw classifyProviderError(
+        Object.assign(new Error('Request aborted prior to dispatch.'), { name: 'AbortError' }),
+        this.providerCode,
+        [this.apiKey],
+        { upstreamModelId: upstreamModel, dispatched: false },
+      );
+    }
     const messages = this.buildMessagesPayload(request);
     const linked = createLinkedAbortController(this.timeoutMs, request.signal);
 
@@ -471,17 +555,29 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
 
       if (!response.ok) {
         const bodyText = await response.text().catch(() => '');
-        throw extractHttpError(response.status, bodyText, this.providerCode, this.apiKey);
+        const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+        const reqId = response.headers?.get?.('x-request-id') ?? null;
+        throw extractHttpError(response.status, bodyText, this.providerCode, this.apiKey, {
+          upstreamModelId: upstreamModel,
+          providerRequestId: reqId,
+          retryAfterMs,
+        });
       }
 
       if (!response.body) {
         throw new NormalizedProviderErrorInstance({
           code: 'UPSTREAM_UNAVAILABLE',
-          retryable: true,
+          retryable: false,
+          fallbackEligible: false,
           outcomeUncertain: true,
+          isCustomerAuth: false,
+          dispatched: true,
           httpStatus: 502,
           message: `Provider "${this.providerCode}" did not return a stream body.`,
           providerCode: this.providerCode,
+          upstreamModelId: upstreamModel,
+          providerRequestId: null,
+          retryAfterMs: null,
         });
       }
 
@@ -559,9 +655,15 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
           `Provider "${this.providerCode}" stream timed out after ${this.timeoutMs}ms.`,
         );
         timeoutErr.name = 'TimeoutError';
-        throw classifyProviderError(timeoutErr, this.providerCode, [this.apiKey]);
+        throw classifyProviderError(timeoutErr, this.providerCode, [this.apiKey], {
+          upstreamModelId: upstreamModel,
+          dispatched: true,
+        });
       }
-      throw classifyProviderError(err, this.providerCode, [this.apiKey]);
+      throw classifyProviderError(err, this.providerCode, [this.apiKey], {
+        upstreamModelId: upstreamModel,
+        dispatched: true,
+      });
     } finally {
       linked.cleanup();
     }

@@ -169,17 +169,49 @@ export class GeminiProviderAdapter implements ProviderAdapter {
     this.timeoutMs = options?.timeoutMs ?? 30000;
     this.ai = new GoogleGenAI({
       apiKey: this.apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      httpOptions: {
+        headers: { 'User-Agent': 'aistudio-build' },
+        timeout: this.timeoutMs,
+      },
     });
   }
 
+  public listSupportedModels(): readonly string[] {
+    return Object.freeze([...new Set(Object.values(GEMINI_MODEL_ROUTING_MAP))]);
+  }
+
+  public supportsModel(requestedOrUpstreamModel: string): boolean {
+    if (requestedOrUpstreamModel in GEMINI_MODEL_ROUTING_MAP) return true;
+    return Object.values(GEMINI_MODEL_ROUTING_MAP).includes(requestedOrUpstreamModel);
+  }
+
+  /**
+   * Resolves a known model code to its verified upstream model ID.
+   * NEVER silently maps unknown model IDs to a default model.
+   */
   public resolveUpstreamModel(requestedCode: string): string {
-    return GEMINI_MODEL_ROUTING_MAP[requestedCode] ?? this.defaultModel;
+    const mapped = GEMINI_MODEL_ROUTING_MAP[requestedCode];
+    if (mapped) return mapped;
+    throw new AppError(
+      400,
+      'UPSTREAM_BAD_REQUEST',
+      `Gemini adapter does not support model "${requestedCode}".`,
+      { providerCode: this.providerCode, requestedModel: requestedCode },
+    );
   }
 
   public async chatComplete(request: ChatCompletionRequest): Promise<ChatCompletionResponse> {
     const startedAt = Date.now();
     const upstreamModel = this.resolveUpstreamModel(request.upstreamModelId);
+
+    if (request.signal?.aborted) {
+      throw classifyProviderError(
+        Object.assign(new Error('Request aborted prior to Gemini dispatch.'), { name: 'AbortError' }),
+        this.providerCode,
+        [this.apiKey],
+        { upstreamModelId: upstreamModel, dispatched: false },
+      );
+    }
 
     const systemParts: string[] = [];
     const promptLines: string[] = [];
@@ -197,51 +229,35 @@ export class GeminiProviderAdapter implements ProviderAdapter {
     }
 
     const combinedInput = promptLines.join('\n\n');
-    let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
-      const callPromise = this.ai.interactions.create({
-        model: upstreamModel,
-        input: combinedInput,
-        ...(systemParts.length > 0 ? { system_instruction: systemParts.join('\n\n') } : {}),
-        store: false,
-      });
-
-      const interaction = await Promise.race([
-        callPromise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            const timeoutErr = new Error(`Gemini request timed out after ${this.timeoutMs}ms.`);
-            timeoutErr.name = 'TimeoutError';
-            reject(timeoutErr);
-          }, this.timeoutMs);
-          if (request.signal) {
-            if (request.signal.aborted) {
-              clearTimeout(timer);
-              const abortErr = new Error('Gemini request aborted by caller.');
-              abortErr.name = 'AbortError';
-              reject(abortErr);
-              return;
-            }
-            request.signal.addEventListener(
-              'abort',
-              () => {
-                clearTimeout(timer);
-                const abortErr = new Error('Gemini request aborted by caller.');
-                abortErr.name = 'AbortError';
-                reject(abortErr);
-              },
-              { once: true },
-            );
-          }
-        }),
-      ]);
+      // Verified @google/genai@2.32.0 options:
+      // - automatic_continuation: false avoids hidden re-prefill billing hops
+      // - retries: { strategy: 'none' } prevents SDK-hidden retries outside router accounting
+      // - timeout_ms + signal abort the local HTTP transport only (server-side billing may continue!)
+      const interaction = await this.ai.interactions.create(
+        {
+          model: upstreamModel,
+          input: combinedInput,
+          ...(systemParts.length > 0 ? { system_instruction: systemParts.join('\n\n') } : {}),
+          store: false,
+          automatic_continuation: false,
+        },
+        {
+          timeout_ms: this.timeoutMs,
+          retries: { strategy: 'none' },
+          ...(request.signal ? { signal: request.signal } : {}),
+        },
+      );
 
       const outputText = (interaction.output_text ?? '').trim();
       const usage = extractUsageFromInteraction(interaction, combinedInput, outputText);
       this.lastVerifiedAt = new Date().toISOString();
+      const reportedId =
+        typeof interaction.id === 'string' && interaction.id.trim() ? interaction.id.trim() : null;
       return {
-        providerRequestId: interaction.id ?? `gemini-${crypto.randomUUID()}`,
+        providerRequestId: reportedId ?? `gemini-unknown-id-${crypto.randomUUID()}`,
+        providerRequestIdReported: reportedId,
         upstreamModelId: upstreamModel,
         outputText,
         finishReason: 'stop',
@@ -250,9 +266,10 @@ export class GeminiProviderAdapter implements ProviderAdapter {
         totalLatencyMs: Date.now() - startedAt,
       };
     } catch (err) {
-      throw classifyProviderError(err, this.providerCode, [this.apiKey]);
-    } finally {
-      if (timer) clearTimeout(timer);
+      throw classifyProviderError(err, this.providerCode, [this.apiKey], {
+        upstreamModelId: upstreamModel,
+        dispatched: true,
+      });
     }
   }
 
@@ -296,13 +313,20 @@ export class GeminiProviderAdapter implements ProviderAdapter {
     const fullQuery = `${stackContext}\n\nTechnical query / error / stack trace:\n${request.query}`.trim();
 
     try {
-      const interaction = await this.ai.interactions.create({
-        model: upstreamModel,
-        input: fullQuery,
-        system_instruction: systemInstruction,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      });
+      const interaction = await this.ai.interactions.create(
+        {
+          model: upstreamModel,
+          input: fullQuery,
+          system_instruction: systemInstruction,
+          tools: [{ type: 'google_search' }],
+          store: false,
+          automatic_continuation: false,
+        },
+        {
+          timeout_ms: this.timeoutMs,
+          retries: { strategy: 'none' },
+        },
+      );
 
       const answer = (interaction.output_text ?? '').trim();
       const citations = extractCitationsFromInteraction(interaction);
@@ -318,7 +342,10 @@ export class GeminiProviderAdapter implements ProviderAdapter {
         totalLatencyMs: Date.now() - startedAt,
       };
     } catch (err) {
-      throw classifyProviderError(err, this.providerCode, [this.apiKey]);
+      throw classifyProviderError(err, this.providerCode, [this.apiKey], {
+        upstreamModelId: upstreamModel,
+        dispatched: true,
+      });
     }
   }
 

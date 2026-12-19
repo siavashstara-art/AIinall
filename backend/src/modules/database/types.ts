@@ -66,6 +66,50 @@ export type RequestLifecycleState =
 export type MeteringStatus = 'EXACT' | 'ESTIMATED' | 'RECONCILED';
 export type IdempotencyStatus = 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
 export type AuditOutcome = 'SUCCESS' | 'DENIED' | 'FAILURE';
+export type RequestAttemptOutcome =
+  | 'IN_FLIGHT'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'UNCERTAIN'
+  | 'ABORTED';
+
+export interface ModelRouteEntity {
+  id: string;
+  modelId: string;
+  providerCode: string;
+  upstreamModelId: string;
+  priority: number;
+  enabled: boolean;
+  providerInputCost: bigint | null;
+  providerOutputCost: bigint | null;
+  providerCostCurrency: string | null;
+  lastVerifiedAt: Date | null;
+  lastVerifiedStatus: string | null;
+  visibleToCustomers: boolean;
+  executable: boolean;
+  commerciallyApprovedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface RequestAttemptEntity {
+  id: string;
+  requestRecordId: string;
+  attemptNumber: number;
+  providerCode: string;
+  upstreamModelId: string;
+  startedAt: Date;
+  completedAt: Date | null;
+  outcome: RequestAttemptOutcome;
+  providerRequestId: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  providerCostMinor: bigint | null;
+  providerCostCurrency: string | null;
+  errorCode: string | null;
+  httpStatus: number | null;
+  latencyMs: number | null;
+}
 
 export type ModelHubCategory =
   | 'CHAT_REASONING'
@@ -1252,6 +1296,72 @@ export interface StorageTx {
     isSensitive: boolean;
     updatedByUserId: string | null;
   }): Promise<SystemConfigEntity>;
+
+  // AI Router Safety: Model Routes, Request Attempts & Stale Sweeper
+  listModelRoutes(filter?: { modelId?: string; providerCode?: string; enabled?: boolean }): Promise<ModelRouteEntity[]>;
+  listRoutesByModelId(modelId: string): Promise<ModelRouteEntity[]>;
+  upsertModelRoute(input: {
+    modelId: string;
+    providerCode: string;
+    upstreamModelId: string;
+    priority: number;
+    enabled: boolean;
+    providerInputCost: bigint | null;
+    providerOutputCost: bigint | null;
+    providerCostCurrency: string | null;
+    lastVerifiedAt?: Date | null;
+    lastVerifiedStatus?: string | null;
+    visibleToCustomers?: boolean;
+    executable?: boolean;
+    commerciallyApprovedAt?: Date | null;
+  }): Promise<ModelRouteEntity>;
+  updateModelRoute(
+    id: string,
+    patch: Partial<
+      Pick<
+        ModelRouteEntity,
+        | 'priority'
+        | 'enabled'
+        | 'providerInputCost'
+        | 'providerOutputCost'
+        | 'providerCostCurrency'
+        | 'lastVerifiedAt'
+        | 'lastVerifiedStatus'
+        | 'visibleToCustomers'
+        | 'executable'
+        | 'commerciallyApprovedAt'
+      >
+    >,
+  ): Promise<ModelRouteEntity>;
+
+  createRequestAttempt(
+    input: Omit<RequestAttemptEntity, 'id' | 'startedAt'> & { startedAt?: Date },
+  ): Promise<RequestAttemptEntity>;
+  updateRequestAttempt(
+    id: string,
+    patch: Partial<
+      Pick<
+        RequestAttemptEntity,
+        | 'completedAt'
+        | 'outcome'
+        | 'providerRequestId'
+        | 'inputTokens'
+        | 'outputTokens'
+        | 'providerCostMinor'
+        | 'providerCostCurrency'
+        | 'errorCode'
+        | 'httpStatus'
+        | 'latencyMs'
+      >
+    >,
+  ): Promise<RequestAttemptEntity>;
+  listRequestAttemptsByRequestId(requestRecordId: string): Promise<RequestAttemptEntity[]>;
+
+  listStaleRequests(params: {
+    states: RequestLifecycleState[];
+    olderThan: Date;
+    limit?: number;
+  }): Promise<RequestRecordEntity[]>;
 }
 
 export interface DataStore extends StorageTx {

@@ -7,6 +7,8 @@ export interface AuthContext {
   userId: string;
   email: string;
   sessionId: string;
+  authType?: 'session' | 'api_key';
+  apiKeyId?: string | null;
   roles: string[];
   permissions: string[];
 }

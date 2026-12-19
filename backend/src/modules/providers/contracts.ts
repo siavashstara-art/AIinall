@@ -38,6 +38,8 @@ export interface ProviderUsageMetadata {
 
 export interface ChatCompletionResponse {
   providerRequestId: string;
+  /** True upstream request ID reported by provider, or null if upstream omitted it (never fabricated). */
+  providerRequestIdReported?: string | null;
   upstreamModelId: string;
   outputText: string;
   finishReason: 'stop' | 'length' | 'content_filter' | 'unknown';
@@ -77,32 +79,78 @@ export type NormalizedProviderErrorCode =
 export interface NormalizedProviderError {
   code: NormalizedProviderErrorCode;
   retryable: boolean;
+  fallbackEligible: boolean;
   outcomeUncertain: boolean;
+  isCustomerAuth: boolean;
+  dispatched: boolean;
   httpStatus: number;
   message: string;
   providerCode: string;
+  upstreamModelId: string | null;
+  providerRequestId: string | null;
+  retryAfterMs: number | null;
 }
 
 export class NormalizedProviderErrorInstance extends Error implements NormalizedProviderError {
   public readonly code: NormalizedProviderErrorCode;
   public readonly retryable: boolean;
+  public readonly fallbackEligible: boolean;
   public readonly outcomeUncertain: boolean;
+  public readonly isCustomerAuth: boolean;
+  public readonly dispatched: boolean;
   public readonly httpStatus: number;
   public readonly providerCode: string;
+  public readonly upstreamModelId: string | null;
+  public readonly providerRequestId: string | null;
+  public readonly retryAfterMs: number | null;
 
   constructor(details: NormalizedProviderError) {
     super(details.message);
     this.name = 'NormalizedProviderError';
     this.code = details.code;
     this.retryable = details.retryable;
+    this.fallbackEligible = details.fallbackEligible;
     this.outcomeUncertain = details.outcomeUncertain;
+    this.isCustomerAuth = details.isCustomerAuth;
+    this.dispatched = details.dispatched;
     this.httpStatus = details.httpStatus;
     this.providerCode = details.providerCode;
+    this.upstreamModelId = details.upstreamModelId;
+    this.providerRequestId = details.providerRequestId;
+    this.retryAfterMs = details.retryAfterMs;
   }
 }
 
 export function isNormalizedProviderError(err: unknown): err is NormalizedProviderErrorInstance {
   return err instanceof NormalizedProviderErrorInstance;
+}
+
+export interface ClassifyProviderErrorContext {
+  upstreamModelId?: string | null;
+  providerRequestId?: string | null;
+  retryAfterMs?: number | null;
+  /** Whether the request had already left the process / may have reached upstream. Defaults to true (fail-safe). */
+  dispatched?: boolean;
+  /** True when the error originated from customer API-key/session auth (never fallback!). */
+  isCustomerAuth?: boolean;
+}
+
+export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs = Date.now()): number | null {
+  if (!headerValue) return null;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return null;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(Math.round(seconds * 1000), 60_000);
+    }
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - nowMs;
+    return delta > 0 ? Math.min(delta, 60_000) : 0;
+  }
+  return null;
 }
 
 const PLACEHOLDER_SECRET_PATTERNS = [
@@ -160,16 +208,26 @@ function extractHttpStatus(err: unknown): number | null {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
 }
 
+function isProvenPreDispatchNetworkError(rawMsg: string): boolean {
+  const lower = rawMsg.toLowerCase();
+  return /\b(econnrefused|enotfound|eai_again|ehostunreach|enetunreach)\b/.test(lower);
+}
+
 export function classifyProviderError(
   err: unknown,
   providerCode: string,
   extraSecrets: Array<string | undefined | null> = [],
+  context: ClassifyProviderErrorContext = {},
 ): NormalizedProviderErrorInstance {
   if (isNormalizedProviderError(err)) {
     return new NormalizedProviderErrorInstance({
       ...err,
       message: redactSecrets(err.message, extraSecrets),
       providerCode: err.providerCode || providerCode,
+      upstreamModelId: err.upstreamModelId ?? context.upstreamModelId ?? null,
+      providerRequestId: err.providerRequestId ?? context.providerRequestId ?? null,
+      retryAfterMs: err.retryAfterMs ?? context.retryAfterMs ?? null,
+      isCustomerAuth: err.isCustomerAuth || Boolean(context.isCustomerAuth),
     });
   }
 
@@ -178,7 +236,30 @@ export function classifyProviderError(
   const lower = rawMsg.toLowerCase();
   const errName = err instanceof Error ? err.name : '';
   const status = extractHttpStatus(err);
+  const upstreamModelId = context.upstreamModelId ?? null;
+  const providerRequestId = context.providerRequestId ?? null;
+  const retryAfterMs = context.retryAfterMs ?? null;
+  const dispatched = context.dispatched !== false;
 
+  // Rule A: Customer authentication errors — NEVER retry, NEVER fallback.
+  if (context.isCustomerAuth) {
+    return new NormalizedProviderErrorInstance({
+      code: 'UPSTREAM_AUTH_ERROR',
+      retryable: false,
+      fallbackEligible: false,
+      outcomeUncertain: false,
+      isCustomerAuth: true,
+      dispatched: false,
+      httpStatus: status ?? 401,
+      message: safeMsg || 'Customer authentication failed.',
+      providerCode,
+      upstreamModelId,
+      providerRequestId,
+      retryAfterMs: null,
+    });
+  }
+
+  // Rule B: Provider authentication / configuration errors — NO retry, fallback eligible when outcome is known provider-side rejection.
   if (
     status === 401 ||
     status === 403 ||
@@ -189,83 +270,152 @@ export function classifyProviderError(
     return new NormalizedProviderErrorInstance({
       code: 'UPSTREAM_AUTH_ERROR',
       retryable: false,
+      fallbackEligible: true,
       outcomeUncertain: false,
+      isCustomerAuth: false,
+      dispatched,
       httpStatus: status ?? 401,
       message: safeMsg || 'Upstream provider authentication failed.',
       providerCode,
+      upstreamModelId,
+      providerRequestId,
+      retryAfterMs: null,
     });
   }
 
+  // Rule C: Provider rate limit (429) — outcome known (rejected by rate limiter), eligible for fallback/bounded retry honoring Retry-After.
   if (status === 429 || /\b(rate limit|too many requests|quota exceeded|resource_exhausted)\b/.test(lower)) {
     return new NormalizedProviderErrorInstance({
       code: 'UPSTREAM_RATE_LIMITED',
       retryable: true,
+      fallbackEligible: true,
       outcomeUncertain: false,
+      isCustomerAuth: false,
+      dispatched,
       httpStatus: 429,
       message: safeMsg || 'Upstream provider rate limit exceeded.',
       providerCode,
+      upstreamModelId,
+      providerRequestId,
+      retryAfterMs,
     });
   }
 
-  if (
-    errName === 'AbortError' ||
-    errName === 'TimeoutError' ||
-    /\b(timeout|timed out|deadline exceeded|etimedout|aborted)\b/.test(lower)
-  ) {
-    return new NormalizedProviderErrorInstance({
-      code: 'UPSTREAM_TIMEOUT',
-      retryable: true,
-      outcomeUncertain: true,
-      httpStatus: 504,
-      message: safeMsg || 'Upstream provider request timed out.',
-      providerCode,
-    });
-  }
-
-  if (
-    /\b(fetch failed|econnrefused|econnreset|enotfound|ehostunreach|enetunreach|socket hang up|network error|dns)\b/.test(
-      lower,
-    )
-  ) {
-    return new NormalizedProviderErrorInstance({
-      code: 'UPSTREAM_NETWORK_ERROR',
-      retryable: true,
-      outcomeUncertain: true,
-      httpStatus: 503,
-      message: safeMsg || 'Network failure while communicating with upstream provider.',
-      providerCode,
-    });
-  }
-
+  // Rule F: Provider bad request / unsupported model — NO retry, NO fallback.
   if (status === 400 || status === 404 || status === 422) {
     return new NormalizedProviderErrorInstance({
       code: 'UPSTREAM_BAD_REQUEST',
       retryable: false,
+      fallbackEligible: false,
       outcomeUncertain: false,
+      isCustomerAuth: false,
+      dispatched,
       httpStatus: status,
       message: safeMsg || 'Upstream provider rejected request parameters.',
       providerCode,
+      upstreamModelId,
+      providerRequestId,
+      retryAfterMs: null,
+    });
+  }
+
+  // Rule E: Timeout or abort after dispatch — outcome UNCERTAIN, NO retry, NO fallback.
+  if (
+    errName === 'AbortError' ||
+    errName === 'TimeoutError' ||
+    errName === 'ContinuationInterruptedError' ||
+    /\b(timeout|timed out|deadline exceeded|etimedout|aborted)\b/.test(lower)
+  ) {
+    const preDispatch = context.dispatched === false;
+    return new NormalizedProviderErrorInstance({
+      code: 'UPSTREAM_TIMEOUT',
+      retryable: preDispatch,
+      fallbackEligible: preDispatch,
+      outcomeUncertain: !preDispatch,
+      isCustomerAuth: false,
+      dispatched: !preDispatch,
+      httpStatus: 504,
+      message: safeMsg || 'Upstream provider request timed out.',
+      providerCode,
+      upstreamModelId,
+      providerRequestId,
+      retryAfterMs: null,
+    });
+  }
+
+  // Rule D: Provider network error — retry/fallback ONLY if proven not submitted/processed.
+  if (
+    /\b(fetch failed|econnrefused|econnreset|enotfound|eai_again|ehostunreach|enetunreach|socket hang up|network error|dns)\b/.test(
+      lower,
+    )
+  ) {
+    const provenNotDispatched =
+      context.dispatched === false || isProvenPreDispatchNetworkError(rawMsg);
+    return new NormalizedProviderErrorInstance({
+      code: 'UPSTREAM_NETWORK_ERROR',
+      retryable: provenNotDispatched,
+      fallbackEligible: provenNotDispatched,
+      outcomeUncertain: !provenNotDispatched,
+      isCustomerAuth: false,
+      dispatched: !provenNotDispatched,
+      httpStatus: 503,
+      message: safeMsg || 'Network failure while communicating with upstream provider.',
+      providerCode,
+      upstreamModelId,
+      providerRequestId,
+      retryAfterMs: null,
+    });
+  }
+
+  // Rule E (ambiguous 502/504) vs explicit unavailable (503)
+  if (status === 503) {
+    return new NormalizedProviderErrorInstance({
+      code: 'UPSTREAM_SERVER_ERROR',
+      retryable: true,
+      fallbackEligible: true,
+      outcomeUncertain: false,
+      isCustomerAuth: false,
+      dispatched,
+      httpStatus: 503,
+      message: safeMsg || 'Upstream provider returned 503 Service Unavailable.',
+      providerCode,
+      upstreamModelId,
+      providerRequestId,
+      retryAfterMs,
     });
   }
 
   if (status !== null && status >= 500 && status <= 599) {
+    // 500/502/504: outcome may be uncertain on upstream side — fail safe, no auto retry/fallback.
     return new NormalizedProviderErrorInstance({
       code: 'UPSTREAM_SERVER_ERROR',
-      retryable: true,
-      outcomeUncertain: status === 502 || status === 504,
+      retryable: false,
+      fallbackEligible: false,
+      outcomeUncertain: true,
+      isCustomerAuth: false,
+      dispatched,
       httpStatus: status,
-      message: safeMsg || 'Upstream provider returned a server error.',
+      message: safeMsg || 'Upstream provider returned an ambiguous server error.',
       providerCode,
+      upstreamModelId,
+      providerRequestId,
+      retryAfterMs: null,
     });
   }
 
   return new NormalizedProviderErrorInstance({
     code: 'UPSTREAM_UNAVAILABLE',
-    retryable: true,
+    retryable: false,
+    fallbackEligible: false,
     outcomeUncertain: true,
+    isCustomerAuth: false,
+    dispatched,
     httpStatus: status && status >= 400 ? status : 502,
-    message: safeMsg || 'Upstream provider is currently unavailable.',
+    message: safeMsg || 'Upstream provider outcome is unknown.',
     providerCode,
+    upstreamModelId,
+    providerRequestId,
+    retryAfterMs: null,
   });
 }
 
@@ -313,10 +463,30 @@ export interface ProviderAdapter {
   readonly supportsStreaming: boolean;
   readonly supportsWebSearch?: boolean;
   readonly supportedModelMap?: Readonly<Record<string, string>>;
+  listSupportedModels?(): readonly string[];
+  supportsModel?(modelId: string): boolean;
   chatComplete(request: ChatCompletionRequest): Promise<ChatCompletionResponse>;
   chatStream(request: ChatCompletionRequest): AsyncIterable<StreamingChatChunk>;
   researchDocs?(request: TechnicalResearchRequest): Promise<TechnicalResearchResponse>;
   healthCheck(): Promise<ProviderHealthReport>;
+}
+
+/**
+ * Checks whether an adapter explicitly supports a requested model code or upstream model ID.
+ * If an adapter declares neither supportsModel() nor supportedModelMap nor defaultModel, returns false (fail-closed).
+ */
+export function adapterSupportsModel(adapter: ProviderAdapter, modelId: string): boolean {
+  if (typeof adapter.supportsModel === 'function') {
+    return adapter.supportsModel(modelId);
+  }
+  if (adapter.supportedModelMap) {
+    if (modelId in adapter.supportedModelMap) return true;
+    return Object.values(adapter.supportedModelMap).includes(modelId);
+  }
+  if (adapter.defaultModel && adapter.defaultModel === modelId) {
+    return true;
+  }
+  return false;
 }
 
 export interface VoiceProviderSessionUsage {

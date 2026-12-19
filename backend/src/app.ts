@@ -36,6 +36,7 @@ import {
   getOpenAICompatibleConfigStatus,
 } from './modules/providers/openai-compatible-adapter.js';
 import { registerRoutingRoutes, RoutingOrchestratorService } from './modules/routing/index.js';
+import { StaleRequestSweeper } from './modules/routing/sweeper.js';
 import { registerUsageRoutes, UsageService } from './modules/usage/index.js';
 import { registerUsersRoutes, UsersService } from './modules/users/index.js';
 import { registerVoiceQuotaRoutes } from './modules/voice-quotas/routes.js';
@@ -56,6 +57,7 @@ export interface BackendContainer {
     models: ModelsService;
     providers: ProviderRegistry;
     routing: RoutingOrchestratorService;
+    sweeper: StaleRequestSweeper;
     usage: UsageService;
     apiKeys: ApiKeysService;
     voiceQuotas: VoiceQuotaService;
@@ -188,8 +190,8 @@ export async function buildBackendApp(options?: {
   const users = new UsersService(store, audit);
   const ledger = new LedgerService(store, audit);
   const wallet = new WalletService(store, ledger, audit);
-  const models = new ModelsService(store);
   const providers = new ProviderRegistry();
+  const models = new ModelsService(store, providers);
   // Register independent provider configuration statuses (incomplete/disabled never mark ready)
   const geminiStatus = getGeminiConfigStatus(config.providers.gemini);
   providers.registerConfigStatus(geminiStatus);
@@ -228,6 +230,10 @@ export async function buildBackendApp(options?: {
   }
 
   const routing = new RoutingOrchestratorService(store, models, ledger, providers, audit);
+  const sweeper = new StaleRequestSweeper(store, ledger, audit);
+  app.addHook('onClose', async () => {
+    sweeper.stop();
+  });
   const usage = new UsageService(store);
   const apiKeys = new ApiKeysService(store, audit, config);
   const voiceQuotas = new VoiceQuotaService(store, ledger, providers, audit);
@@ -281,6 +287,7 @@ export async function buildBackendApp(options?: {
       models,
       providers,
       routing,
+      sweeper,
       usage,
       apiKeys,
       voiceQuotas,

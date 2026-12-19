@@ -34,10 +34,12 @@ import type {
   MediaGenerationType,
   MediaTierPolicyEntity,
   ModelEntity,
+  ModelRouteEntity,
   PermissionEntity,
   PricingVersionEntity,
   ProviderEntity,
   ProviderModelEntity,
+  RequestAttemptEntity,
   RequestRecordEntity,
   RoleEntity,
   RoutingPolicyEntity,
@@ -94,6 +96,8 @@ interface MemorySnapshot {
   subscriptionPlanConfigs: Map<SubscriptionTierCode, SubscriptionPlanConfigEntity>;
   routingPolicies: Map<string, RoutingPolicyEntity>;
   systemConfigs: Map<string, SystemConfigEntity>;
+  modelRoutes: Map<string, ModelRouteEntity>;
+  requestAttempts: Map<string, RequestAttemptEntity>;
 }
 
 function cloneSnapshot(src: MemorySnapshot): MemorySnapshot {
@@ -189,6 +193,8 @@ function cloneSnapshot(src: MemorySnapshot): MemorySnapshot {
         { ...v, valueJson: structuredClone(v.valueJson) },
       ]),
     ),
+    modelRoutes: new Map([...src.modelRoutes.entries()].map(([k, v]) => [k, { ...v }])),
+    requestAttempts: new Map([...src.requestAttempts.entries()].map(([k, v]) => [k, { ...v }])),
   };
 }
 
@@ -240,6 +246,8 @@ export class InMemoryTransactionalStore implements DataStore {
       subscriptionPlanConfigs: new Map(),
       routingPolicies: new Map(),
       systemConfigs: new Map(),
+      modelRoutes: new Map(),
+      requestAttempts: new Map(),
     };
   }
 
@@ -1900,6 +1908,158 @@ export class InMemoryTransactionalStore implements DataStore {
         snap.systemConfigs.set(input.key, next);
         return { ...next, valueJson: structuredClone(next.valueJson) };
       },
+
+      async listModelRoutes(filter) {
+        return [...snap.modelRoutes.values()]
+          .filter((r) => {
+            if (filter?.modelId !== undefined && r.modelId !== filter.modelId) return false;
+            if (filter?.providerCode !== undefined && r.providerCode !== filter.providerCode) return false;
+            if (filter?.enabled !== undefined && r.enabled !== filter.enabled) return false;
+            return true;
+          })
+          .sort((a, b) => a.priority - b.priority || a.providerCode.localeCompare(b.providerCode))
+          .map((r) => ({ ...r }));
+      },
+      async listRoutesByModelId(modelId) {
+        return [...snap.modelRoutes.values()]
+          .filter((r) => r.modelId === modelId)
+          .sort((a, b) => a.priority - b.priority || a.providerCode.localeCompare(b.providerCode))
+          .map((r) => ({ ...r }));
+      },
+      async upsertModelRoute(input) {
+        const now = new Date();
+        if (input.priority < 0) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'ModelRoute priority must be non-negative.');
+        }
+        if (
+          (input.providerInputCost !== null && input.providerInputCost < 0n) ||
+          (input.providerOutputCost !== null && input.providerOutputCost < 0n)
+        ) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'ModelRoute provider costs cannot be negative.');
+        }
+        const existing = [...snap.modelRoutes.values()].find(
+          (r) =>
+            r.modelId === input.modelId &&
+            r.providerCode === input.providerCode &&
+            r.upstreamModelId === input.upstreamModelId,
+        );
+        const next: ModelRouteEntity = existing
+          ? {
+              ...existing,
+              priority: input.priority,
+              enabled: input.enabled,
+              providerInputCost: input.providerInputCost,
+              providerOutputCost: input.providerOutputCost,
+              providerCostCurrency: input.providerCostCurrency,
+              lastVerifiedAt: input.lastVerifiedAt !== undefined ? input.lastVerifiedAt : existing.lastVerifiedAt,
+              lastVerifiedStatus:
+                input.lastVerifiedStatus !== undefined ? input.lastVerifiedStatus : existing.lastVerifiedStatus,
+              visibleToCustomers:
+                input.visibleToCustomers !== undefined ? input.visibleToCustomers : existing.visibleToCustomers,
+              executable: input.executable !== undefined ? input.executable : existing.executable,
+              commerciallyApprovedAt:
+                input.commerciallyApprovedAt !== undefined
+                  ? input.commerciallyApprovedAt
+                  : existing.commerciallyApprovedAt,
+              updatedAt: now,
+            }
+          : {
+              id: crypto.randomUUID(),
+              modelId: input.modelId,
+              providerCode: input.providerCode,
+              upstreamModelId: input.upstreamModelId,
+              priority: input.priority,
+              enabled: input.enabled,
+              providerInputCost: input.providerInputCost,
+              providerOutputCost: input.providerOutputCost,
+              providerCostCurrency: input.providerCostCurrency,
+              lastVerifiedAt: input.lastVerifiedAt ?? null,
+              lastVerifiedStatus: input.lastVerifiedStatus ?? null,
+              visibleToCustomers: input.visibleToCustomers ?? true,
+              executable: input.executable ?? false,
+              commerciallyApprovedAt: input.commerciallyApprovedAt ?? null,
+              createdAt: now,
+              updatedAt: now,
+            };
+        snap.modelRoutes.set(next.id, next);
+        return { ...next };
+      },
+      async updateModelRoute(id, patch) {
+        const existing = snap.modelRoutes.get(id);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Model route not found.');
+        const next: ModelRouteEntity = {
+          ...existing,
+          ...patch,
+          updatedAt: new Date(),
+        };
+        if (next.priority < 0) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'ModelRoute priority must be non-negative.');
+        }
+        if (
+          (next.providerInputCost !== null && next.providerInputCost < 0n) ||
+          (next.providerOutputCost !== null && next.providerOutputCost < 0n)
+        ) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'ModelRoute provider costs cannot be negative.');
+        }
+        snap.modelRoutes.set(id, next);
+        return { ...next };
+      },
+      async createRequestAttempt(input) {
+        if (input.attemptNumber < 1) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'attemptNumber must be >= 1.');
+        }
+        const duplicate = [...snap.requestAttempts.values()].some(
+          (a) => a.requestRecordId === input.requestRecordId && a.attemptNumber === input.attemptNumber,
+        );
+        if (duplicate) {
+          throw new AppError(409, 'CONFLICT', 'Request attempt number already exists for this request.');
+        }
+        if (
+          (input.inputTokens !== null && input.inputTokens < 0) ||
+          (input.outputTokens !== null && input.outputTokens < 0) ||
+          (input.providerCostMinor !== null && input.providerCostMinor < 0n) ||
+          (input.latencyMs !== null && input.latencyMs < 0)
+        ) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Request attempt metrics cannot be negative.');
+        }
+        const rec: RequestAttemptEntity = {
+          ...input,
+          id: crypto.randomUUID(),
+          startedAt: input.startedAt ?? new Date(),
+        };
+        snap.requestAttempts.set(rec.id, rec);
+        return { ...rec };
+      },
+      async updateRequestAttempt(id, patch) {
+        const existing = snap.requestAttempts.get(id);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Request attempt not found.');
+        const next: RequestAttemptEntity = { ...existing, ...patch };
+        if (
+          (next.inputTokens !== null && next.inputTokens < 0) ||
+          (next.outputTokens !== null && next.outputTokens < 0) ||
+          (next.providerCostMinor !== null && next.providerCostMinor < 0n) ||
+          (next.latencyMs !== null && next.latencyMs < 0)
+        ) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Request attempt metrics cannot be negative.');
+        }
+        snap.requestAttempts.set(id, next);
+        return { ...next };
+      },
+      async listRequestAttemptsByRequestId(requestRecordId) {
+        return [...snap.requestAttempts.values()]
+          .filter((a) => a.requestRecordId === requestRecordId)
+          .sort((a, b) => a.attemptNumber - b.attemptNumber)
+          .map((a) => ({ ...a }));
+      },
+      async listStaleRequests({ states, olderThan, limit = 100 }) {
+        const stateSet = new Set(states);
+        const cutoff = olderThan.getTime();
+        return [...snap.requestRecords.values()]
+          .filter((r) => stateSet.has(r.state) && r.updatedAt.getTime() < cutoff)
+          .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime())
+          .slice(0, limit)
+          .map((r) => ({ ...r }));
+      },
     };
   }
 
@@ -2315,5 +2475,29 @@ export class InMemoryTransactionalStore implements DataStore {
   }
   public upsertSystemConfig(input: Parameters<StorageTx['upsertSystemConfig']>[0]) {
     return this.runTransaction((tx) => tx.upsertSystemConfig(input));
+  }
+  public listModelRoutes(filter?: Parameters<StorageTx['listModelRoutes']>[0]) {
+    return this.buildTxView(this.state).listModelRoutes(filter);
+  }
+  public listRoutesByModelId(modelId: string) {
+    return this.buildTxView(this.state).listRoutesByModelId(modelId);
+  }
+  public upsertModelRoute(input: Parameters<StorageTx['upsertModelRoute']>[0]) {
+    return this.runTransaction((tx) => tx.upsertModelRoute(input));
+  }
+  public updateModelRoute(id: string, patch: Parameters<StorageTx['updateModelRoute']>[1]) {
+    return this.runTransaction((tx) => tx.updateModelRoute(id, patch));
+  }
+  public createRequestAttempt(input: Parameters<StorageTx['createRequestAttempt']>[0]) {
+    return this.runTransaction((tx) => tx.createRequestAttempt(input));
+  }
+  public updateRequestAttempt(id: string, patch: Parameters<StorageTx['updateRequestAttempt']>[1]) {
+    return this.runTransaction((tx) => tx.updateRequestAttempt(id, patch));
+  }
+  public listRequestAttemptsByRequestId(requestRecordId: string) {
+    return this.buildTxView(this.state).listRequestAttemptsByRequestId(requestRecordId);
+  }
+  public listStaleRequests(params: Parameters<StorageTx['listStaleRequests']>[0]) {
+    return this.buildTxView(this.state).listStaleRequests(params);
   }
 }

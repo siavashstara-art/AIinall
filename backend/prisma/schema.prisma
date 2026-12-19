@@ -319,6 +319,7 @@ model Model {
   updatedAt           DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   providerModels  ProviderModel[]
+  modelRoutes     ModelRoute[]
   pricingVersions PricingVersion[]
   requests        RequestRecord[]
   usageRecords    UsageRecord[]
@@ -478,6 +479,7 @@ model RequestRecord {
   codeStudioRun      CodeStudioRunRecord?
   marketingAsset     MarketingAsset?
   ledgerTransactions LedgerTransaction[]
+  attempts           RequestAttempt[]
 
   @@index([userId, createdAt])
   @@index([state, createdAt])
@@ -1002,6 +1004,66 @@ model SystemConfig {
 
   @@index([category])
   @@map("system_configs")
+}
+
+enum RequestAttemptOutcome {
+  IN_FLIGHT
+  SUCCESS
+  FAILED
+  UNCERTAIN
+  ABORTED
+}
+
+model ModelRoute {
+  id                     String    @id @default(uuid()) @db.Uuid
+  modelId                String    @map("model_id") @db.Uuid
+  providerCode           String    @map("provider_code")
+  upstreamModelId        String    @map("upstream_model_id")
+  priority               Int       @default(100)
+  enabled                Boolean   @default(false)
+  providerInputCost      BigInt?   @map("provider_input_cost")
+  providerOutputCost     BigInt?   @map("provider_output_cost")
+  providerCostCurrency   String?   @map("provider_cost_currency")
+  lastVerifiedAt         DateTime? @map("last_verified_at") @db.Timestamptz(3)
+  lastVerifiedStatus     String?   @map("last_verified_status")
+  visibleToCustomers     Boolean   @default(true) @map("visible_to_customers")
+  executable             Boolean   @default(false)
+  commerciallyApprovedAt DateTime? @map("commercially_approved_at") @db.Timestamptz(3)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  model Model @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@unique([modelId, providerCode, upstreamModelId])
+  @@index([modelId, enabled, priority])
+  @@index([providerCode, enabled])
+  @@map("model_routes")
+}
+
+model RequestAttempt {
+  id                   String                @id @default(uuid()) @db.Uuid
+  requestRecordId      String                @map("request_record_id") @db.Uuid
+  attemptNumber        Int                   @map("attempt_number")
+  providerCode         String                @map("provider_code")
+  upstreamModelId      String                @map("upstream_model_id")
+  startedAt            DateTime              @default(now()) @map("started_at") @db.Timestamptz(3)
+  completedAt          DateTime?             @map("completed_at") @db.Timestamptz(3)
+  outcome              RequestAttemptOutcome
+  providerRequestId    String?               @map("provider_request_id")
+  inputTokens          Int?                  @map("input_tokens")
+  outputTokens         Int?                  @map("output_tokens")
+  providerCostMinor    BigInt?               @map("provider_cost_minor")
+  providerCostCurrency String?               @map("provider_cost_currency")
+  errorCode            String?               @map("error_code")
+  httpStatus           Int?                  @map("http_status")
+  latencyMs            Int?                  @map("latency_ms")
+
+  requestRecord RequestRecord @relation(fields: [requestRecordId], references: [id], onDelete: Restrict)
+
+  @@unique([requestRecordId, attemptNumber])
+  @@index([requestRecordId, startedAt])
+  @@index([providerCode, outcome])
+  @@map("request_attempts")
 }
 
 

@@ -319,15 +319,27 @@ export class LedgerService {
   }> {
     assertPositiveMinor(input.amountMinor, 'amountMinor');
 
+    const initialRequest = await tx.findRequestRecordById(input.requestRecordId);
+    if (!initialRequest) throw new AppError(404, 'NOT_FOUND', 'Request record not found.');
+
+    const wallet = await tx.lockWalletById(initialRequest.walletId);
+    if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
+
+    // Re-read request AFTER acquiring the wallet lock to avoid stale state races.
     const request = await tx.findRequestRecordById(input.requestRecordId);
     if (!request) throw new AppError(404, 'NOT_FOUND', 'Request record not found.');
 
     const existingTx = await tx.findLedgerTransactionByIdempotencyKey(input.idempotencyKey);
-    const wallet = await tx.lockWalletById(request.walletId);
-    if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
-
     if (existingTx) {
       return { wallet, request, transaction: existingTx, replayed: true };
+    }
+
+    if (request.currency !== wallet.currency) {
+      throw new AppError(
+        409,
+        'CURRENCY_MISMATCH',
+        `Request currency (${request.currency}) does not match wallet currency (${wallet.currency}).`,
+      );
     }
 
     assertValidStateTransition(request.state, 'FUNDS_RESERVED');
@@ -402,6 +414,16 @@ export class LedgerService {
       idempotencyKey: string;
       reason: string;
       reconciliationNotes?: string;
+      /** When false, caps settlement at reservedAmountMinor instead of debiting additional available balance. */
+      allowOverage?: boolean;
+      usage?: {
+        inputTokens: number;
+        outputTokens: number;
+        totalTokens: number;
+        ttftMs: number | null;
+        totalLatencyMs: number | null;
+        meteringStatus: 'EXACT' | 'ESTIMATED' | 'RECONCILED';
+      };
     },
     meta: LedgerAuditMeta,
   ): Promise<{
@@ -423,6 +445,15 @@ export class LedgerService {
       idempotencyKey: string;
       reason: string;
       reconciliationNotes?: string;
+      allowOverage?: boolean;
+      usage?: {
+        inputTokens: number;
+        outputTokens: number;
+        totalTokens: number;
+        ttftMs: number | null;
+        totalLatencyMs: number | null;
+        meteringStatus: 'EXACT' | 'ESTIMATED' | 'RECONCILED';
+      };
     },
     meta: LedgerAuditMeta,
   ): Promise<{
@@ -434,11 +465,15 @@ export class LedgerService {
   }> {
     assertNonNegativeMinor(input.actualCostMinor, 'actualCostMinor');
 
+    const initialRequest = await tx.findRequestRecordById(input.requestRecordId);
+    if (!initialRequest) throw new AppError(404, 'NOT_FOUND', 'Request record not found.');
+
+    const wallet = await tx.lockWalletById(initialRequest.walletId);
+    if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
+
+    // Re-read request AFTER acquiring the wallet lock to avoid stale state races.
     const request = await tx.findRequestRecordById(input.requestRecordId);
     if (!request) throw new AppError(404, 'NOT_FOUND', 'Request record not found.');
-
-    const wallet = await tx.lockWalletById(request.walletId);
-    if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
 
     const existingSettlement = await tx.findLedgerTransactionByIdempotencyKey(input.idempotencyKey);
     if (existingSettlement && request.state === 'SETTLED') {
@@ -466,12 +501,32 @@ export class LedgerService {
       );
     }
 
+    if (request.currency !== wallet.currency) {
+      throw new AppError(
+        409,
+        'CURRENCY_MISMATCH',
+        `Request currency (${request.currency}) does not match wallet currency (${wallet.currency}).`,
+      );
+    }
+
+    if (input.usage && (!request.modelId || !request.pricingVersionId)) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'Cannot settle usage record without modelId and pricingVersionId on the request record.',
+      );
+    }
+
     assertValidStateTransition(request.state, 'SETTLED');
 
     const reserved = request.reservedAmountMinor;
-    const chargeFromReserved = input.actualCostMinor <= reserved ? input.actualCostMinor : reserved;
-    const overageFromAvailable = input.actualCostMinor > reserved ? input.actualCostMinor - reserved : 0n;
-    const unusedRelease = reserved > input.actualCostMinor ? reserved - input.actualCostMinor : 0n;
+    const allowOverage = input.allowOverage !== false;
+    const rawOverage = input.actualCostMinor > reserved ? input.actualCostMinor - reserved : 0n;
+    const effectiveCostMinor =
+      rawOverage > 0n && !allowOverage ? reserved : input.actualCostMinor;
+    const chargeFromReserved = effectiveCostMinor <= reserved ? effectiveCostMinor : reserved;
+    const overageFromAvailable = effectiveCostMinor > reserved ? effectiveCostMinor - reserved : 0n;
+    const unusedRelease = reserved > effectiveCostMinor ? reserved - effectiveCostMinor : 0n;
 
     if (overageFromAvailable > wallet.availableMinor) {
       throw new AppError(
@@ -490,7 +545,7 @@ export class LedgerService {
     });
 
     let settlementTx: LedgerTransactionWithEntries | null = null;
-    if (input.actualCostMinor > 0n) {
+    if (effectiveCostMinor > 0n) {
       const entries: Array<{
         accountId: string;
         direction: 'DEBIT' | 'CREDIT';
@@ -516,7 +571,7 @@ export class LedgerService {
       entries.push({
         accountId: revenueAccount.id,
         direction: 'CREDIT',
-        amountMinor: input.actualCostMinor,
+        amountMinor: effectiveCostMinor,
         currency: wallet.currency,
       });
 
@@ -574,20 +629,38 @@ export class LedgerService {
       expectedVersion: wallet.version,
     });
 
-    if (request.apiKeyId && input.actualCostMinor > 0n) {
+    if (request.apiKeyId && effectiveCostMinor > 0n) {
       const apiKey = await tx.findApiKeyById(request.apiKeyId);
       if (apiKey) {
         await tx.updateApiKey(apiKey.id, {
-          spentMinor: apiKey.spentMinor + input.actualCostMinor,
+          spentMinor: apiKey.spentMinor + effectiveCostMinor,
           lastUsedAt: new Date(),
         });
       }
     }
 
+    if (input.usage && request.modelId && request.pricingVersionId) {
+      await tx.createUsageRecord({
+        requestRecordId: request.id,
+        userId: request.userId,
+        apiKeyId: request.apiKeyId,
+        modelId: request.modelId,
+        pricingVersionId: request.pricingVersionId,
+        inputTokens: input.usage.inputTokens,
+        outputTokens: input.usage.outputTokens,
+        totalTokens: input.usage.totalTokens,
+        ttftMs: input.usage.ttftMs,
+        totalLatencyMs: input.usage.totalLatencyMs,
+        meteringStatus: input.usage.meteringStatus,
+        currency: wallet.currency,
+        billedAmountMinor: effectiveCostMinor,
+      });
+    }
+
     const isReconciliation = request.state === 'UNKNOWN_REQUIRES_RECONCILIATION';
     const updatedRequest = await tx.updateRequestRecord(request.id, {
       state: 'SETTLED',
-      settledAmountMinor: input.actualCostMinor,
+      settledAmountMinor: effectiveCostMinor,
       releasedAmountMinor: unusedRelease,
       ...(isReconciliation
         ? {
@@ -597,6 +670,31 @@ export class LedgerService {
           }
         : {}),
     });
+
+    if (rawOverage > 0n) {
+      await this.audit.record(
+        {
+          actorUserId: meta.actorUserId,
+          action: 'ledger.request.overage_detected',
+          resourceType: 'request_record',
+          resourceId: request.id,
+          correlationId: meta.correlationId,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+          outcome: 'SUCCESS',
+          metadata: {
+            reservedAmountMinor: reserved.toString(),
+            uncappedAmountMinor: input.actualCostMinor.toString(),
+            settledAmountMinor: effectiveCostMinor.toString(),
+            overageMinor: rawOverage.toString(),
+            overageDebitedFromAvailableMinor: overageFromAvailable.toString(),
+            cappedToReserved: !allowOverage,
+            currency: wallet.currency,
+          },
+        },
+        tx,
+      );
+    }
 
     await this.audit.record(
       {
@@ -609,8 +707,10 @@ export class LedgerService {
         userAgent: meta.userAgent ?? null,
         outcome: 'SUCCESS',
         metadata: {
-          actualCostMinor: input.actualCostMinor.toString(),
+          actualCostMinor: effectiveCostMinor.toString(),
+          uncappedAmountMinor: input.actualCostMinor.toString(),
           releasedAmountMinor: unusedRelease.toString(),
+          currency: wallet.currency,
         },
       },
       tx,
@@ -662,11 +762,15 @@ export class LedgerService {
     transaction: LedgerTransactionWithEntries | null;
     replayed: boolean;
   }> {
+    const initialRequest = await tx.findRequestRecordById(input.requestRecordId);
+    if (!initialRequest) throw new AppError(404, 'NOT_FOUND', 'Request record not found.');
+
+    const wallet = await tx.lockWalletById(initialRequest.walletId);
+    if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
+
+    // Re-read request AFTER acquiring the wallet lock to avoid stale state races.
     const request = await tx.findRequestRecordById(input.requestRecordId);
     if (!request) throw new AppError(404, 'NOT_FOUND', 'Request record not found.');
-
-    const wallet = await tx.lockWalletById(request.walletId);
-    if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
 
     const existingRelease = await tx.findLedgerTransactionByIdempotencyKey(input.idempotencyKey);
     if (existingRelease && request.state === 'RELEASED') {

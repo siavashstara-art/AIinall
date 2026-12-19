@@ -35,9 +35,11 @@ import type {
   MediaGenerationType,
   MediaTierPolicyEntity,
   ModelEntity,
+  ModelRouteEntity,
   PricingVersionEntity,
   ProviderEntity,
   ProviderModelEntity,
+  RequestAttemptEntity,
   RequestRecordEntity,
   RoleEntity,
   RoutingPolicyEntity,
@@ -625,6 +627,9 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
       try {
         return (await client.requestRecord.create({ data: input })) as RequestRecordEntity;
       } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Request record idempotency key already exists.');
+        }
         mapPrismaError(err);
       }
     },
@@ -1272,6 +1277,130 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
         mapPrismaError(err);
       }
     },
+
+    async listModelRoutes(filter) {
+      return (await client.modelRoute.findMany({
+        where: {
+          ...(filter?.modelId !== undefined ? { modelId: filter.modelId } : {}),
+          ...(filter?.providerCode !== undefined ? { providerCode: filter.providerCode } : {}),
+          ...(filter?.enabled !== undefined ? { enabled: filter.enabled } : {}),
+        },
+        orderBy: [{ priority: 'asc' }, { providerCode: 'asc' }],
+      })) as ModelRouteEntity[];
+    },
+    async listRoutesByModelId(modelId) {
+      return (await client.modelRoute.findMany({
+        where: { modelId },
+        orderBy: [{ priority: 'asc' }, { providerCode: 'asc' }],
+      })) as ModelRouteEntity[];
+    },
+    async upsertModelRoute(input) {
+      try {
+        return (await client.modelRoute.upsert({
+          where: {
+            modelId_providerCode_upstreamModelId: {
+              modelId: input.modelId,
+              providerCode: input.providerCode,
+              upstreamModelId: input.upstreamModelId,
+            },
+          },
+          create: {
+            modelId: input.modelId,
+            providerCode: input.providerCode,
+            upstreamModelId: input.upstreamModelId,
+            priority: input.priority,
+            enabled: input.enabled,
+            providerInputCost: input.providerInputCost,
+            providerOutputCost: input.providerOutputCost,
+            providerCostCurrency: input.providerCostCurrency,
+            lastVerifiedAt: input.lastVerifiedAt ?? null,
+            lastVerifiedStatus: input.lastVerifiedStatus ?? null,
+            visibleToCustomers: input.visibleToCustomers ?? true,
+            executable: input.executable ?? false,
+            commerciallyApprovedAt: input.commerciallyApprovedAt ?? null,
+          },
+          update: {
+            priority: input.priority,
+            enabled: input.enabled,
+            providerInputCost: input.providerInputCost,
+            providerOutputCost: input.providerOutputCost,
+            providerCostCurrency: input.providerCostCurrency,
+            ...(input.lastVerifiedAt !== undefined ? { lastVerifiedAt: input.lastVerifiedAt } : {}),
+            ...(input.lastVerifiedStatus !== undefined ? { lastVerifiedStatus: input.lastVerifiedStatus } : {}),
+            ...(input.visibleToCustomers !== undefined ? { visibleToCustomers: input.visibleToCustomers } : {}),
+            ...(input.executable !== undefined ? { executable: input.executable } : {}),
+            ...(input.commerciallyApprovedAt !== undefined
+              ? { commerciallyApprovedAt: input.commerciallyApprovedAt }
+              : {}),
+          },
+        })) as ModelRouteEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async updateModelRoute(id, patch) {
+      try {
+        return (await client.modelRoute.update({
+          where: { id },
+          data: patch,
+        })) as ModelRouteEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+
+    async createRequestAttempt(input) {
+      try {
+        return (await client.requestAttempt.create({
+          data: {
+            requestRecordId: input.requestRecordId,
+            attemptNumber: input.attemptNumber,
+            providerCode: input.providerCode,
+            upstreamModelId: input.upstreamModelId,
+            startedAt: input.startedAt ?? new Date(),
+            completedAt: input.completedAt,
+            outcome: input.outcome,
+            providerRequestId: input.providerRequestId,
+            inputTokens: input.inputTokens,
+            outputTokens: input.outputTokens,
+            providerCostMinor: input.providerCostMinor,
+            providerCostCurrency: input.providerCostCurrency,
+            errorCode: input.errorCode,
+            httpStatus: input.httpStatus,
+            latencyMs: input.latencyMs,
+          },
+        })) as RequestAttemptEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async updateRequestAttempt(id, patch) {
+      try {
+        return (await client.requestAttempt.update({
+          where: { id },
+          data: patch,
+        })) as RequestAttemptEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async listRequestAttemptsByRequestId(requestRecordId) {
+      return (await client.requestAttempt.findMany({
+        where: { requestRecordId },
+        orderBy: { attemptNumber: 'asc' },
+      })) as RequestAttemptEntity[];
+    },
+
+    async listStaleRequests({ states, olderThan, limit = 100 }) {
+      return (await client.requestRecord.findMany({
+        where: {
+          state: { in: states },
+          updatedAt: { lt: olderThan },
+        },
+        orderBy: { updatedAt: 'asc' },
+        take: limit,
+      })) as RequestRecordEntity[];
+    },
   };
 }
 
@@ -1674,4 +1803,12 @@ export class PrismaDataStore implements DataStore {
   public listSystemConfigs() { return this.baseTx.listSystemConfigs(); }
   public findSystemConfig(key: string) { return this.baseTx.findSystemConfig(key); }
   public upsertSystemConfig(input: Parameters<StorageTx['upsertSystemConfig']>[0]) { return this.baseTx.upsertSystemConfig(input); }
+  public listModelRoutes(filter?: Parameters<StorageTx['listModelRoutes']>[0]) { return this.baseTx.listModelRoutes(filter); }
+  public listRoutesByModelId(modelId: string) { return this.baseTx.listRoutesByModelId(modelId); }
+  public upsertModelRoute(input: Parameters<StorageTx['upsertModelRoute']>[0]) { return this.baseTx.upsertModelRoute(input); }
+  public updateModelRoute(id: string, patch: Parameters<StorageTx['updateModelRoute']>[1]) { return this.baseTx.updateModelRoute(id, patch); }
+  public createRequestAttempt(input: Parameters<StorageTx['createRequestAttempt']>[0]) { return this.baseTx.createRequestAttempt(input); }
+  public updateRequestAttempt(id: string, patch: Parameters<StorageTx['updateRequestAttempt']>[1]) { return this.baseTx.updateRequestAttempt(id, patch); }
+  public listRequestAttemptsByRequestId(requestRecordId: string) { return this.baseTx.listRequestAttemptsByRequestId(requestRecordId); }
+  public listStaleRequests(params: Parameters<StorageTx['listStaleRequests']>[0]) { return this.baseTx.listStaleRequests(params); }
 }
