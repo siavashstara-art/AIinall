@@ -1,0 +1,164 @@
+apply plugin: 'com.android.application'
+
+def versionPropsFile = rootProject.file('version.properties')
+def versionProps = new Properties()
+if (versionPropsFile.exists()) {
+    versionPropsFile.withInputStream { versionProps.load(it) }
+}
+
+def resolvedVersionCode = (
+    project.findProperty('versionCode')
+        ?: System.getenv('ANDROID_VERSION_CODE')
+        ?: versionProps.getProperty('VERSION_CODE')
+        ?: '1'
+).toString().trim().toInteger()
+
+def resolvedVersionName = (
+    project.findProperty('versionName')
+        ?: System.getenv('ANDROID_VERSION_NAME')
+        ?: versionProps.getProperty('VERSION_NAME')
+        ?: '1.0.0'
+).toString().trim()
+
+if (resolvedVersionCode < 1) {
+    throw new GradleException("ANDROID versionCode must be >= 1 (received: ${resolvedVersionCode})")
+}
+
+// Load release signing properties from environment variables (preferred in CI)
+// or from local gitignored android/keystore.properties (optional local/Termux builds).
+// NEVER hardcode secrets or fall back to debug signing for release builds.
+def keystoreProps = new Properties()
+def keystorePropsFile = rootProject.file('keystore.properties')
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+def releaseStorePath = (System.getenv('ANDROID_KEYSTORE_PATH') ?: keystoreProps.getProperty('storeFile') ?: '').trim()
+def releaseStorePassword = (System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: keystoreProps.getProperty('storePassword') ?: '').trim()
+def releaseKeyAlias = (System.getenv('ANDROID_KEY_ALIAS') ?: keystoreProps.getProperty('keyAlias') ?: '').trim()
+def releaseKeyPassword = (System.getenv('ANDROID_KEY_PASSWORD') ?: keystoreProps.getProperty('keyPassword') ?: '').trim()
+
+def releaseKeystoreFile = releaseStorePath ? file(releaseStorePath) : null
+def hasReleaseSigningConfig = (
+    releaseKeystoreFile != null &&
+    releaseKeystoreFile.exists() &&
+    releaseStorePassword.length() > 0 &&
+    releaseKeyAlias.length() > 0 &&
+    releaseKeyPassword.length() > 0
+)
+
+android {
+    namespace "ai.aiinall.app"
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "ai.aiinall.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+            // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    dependenciesInfo {
+        // Keep APK/AAB metadata clean and reproducible for Myket and direct distribution
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseSigningConfig) {
+                storeFile releaseKeystoreFile
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+                enableV4Signing false
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-debug"
+            debuggable true
+        }
+        release {
+            debuggable false
+            // Web assets are already minified by Vite; keeping R8 disabled prevents breaking Capacitor bridge reflection.
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigningConfig) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+// Strict security guard: refuse to execute any release packaging task without verified release signing credentials.
+gradle.taskGraph.whenReady { taskGraph ->
+    def releaseTaskRequested = taskGraph.allTasks.any { task ->
+        task.name in [
+            'assembleRelease',
+            'bundleRelease',
+            'packageRelease',
+            'packageReleaseBundle',
+            'signReleaseBundle'
+        ]
+    }
+    if (releaseTaskRequested && !hasReleaseSigningConfig) {
+        def missing = []
+        if (!releaseStorePath || releaseKeystoreFile == null || !releaseKeystoreFile.exists()) {
+            missing.add('ANDROID_KEYSTORE_PATH (existing keystore file)')
+        }
+        if (releaseStorePassword.length() == 0) missing.add('ANDROID_KEYSTORE_PASSWORD')
+        if (releaseKeyAlias.length() == 0) missing.add('ANDROID_KEY_ALIAS')
+        if (releaseKeyPassword.length() == 0) missing.add('ANDROID_KEY_PASSWORD')
+        throw new GradleException(
+            "Release build blocked: production signing configuration is incomplete. Missing: ${missing.join(', ')}. " +
+            "Insecure fallback signing is disabled. Run scripts/android-release-setup.sh to bootstrap signing secrets."
+        )
+    }
+}
+
+repositories {
+    flatDir {
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch (Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied.")
+}

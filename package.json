@@ -16,9 +16,14 @@
     "voice:test": "tsx --test backend/tests/voice-quotas.test.ts",
     "media:test": "tsx --test backend/tests/media-entitlements.test.ts",
     "i18n:test": "tsx --test backend/tests/localization.test.ts",
+    "android:test": "tsx --test backend/tests/android-release.test.ts",
+    "router:test": "tsx --test backend/tests/ai-router.test.ts",
     "prisma:generate": "prisma generate --schema=backend/prisma/schema.prisma"
   },
   "dependencies": {
+    "@capacitor/android": "7",
+    "@capacitor/cli": "7",
+    "@capacitor/core": "7",
     "@fastify/cookie": "^11.1.6",
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.1",

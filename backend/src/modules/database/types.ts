@@ -22,7 +22,8 @@ export type RequestChannel =
   | 'VOICE'
   | 'IMAGE_GEN'
   | 'VIDEO_GEN'
-  | 'CODE_STUDIO';
+  | 'CODE_STUDIO'
+  | 'MARKETING_AGENT';
 export type CodeStudioWorkspaceSource = 'LOCAL' | 'GITHUB';
 export type CodeStudioRunType =
   | 'AGENT_ANALYSIS'
@@ -66,6 +67,70 @@ export type MeteringStatus = 'EXACT' | 'ESTIMATED' | 'RECONCILED';
 export type IdempotencyStatus = 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
 export type AuditOutcome = 'SUCCESS' | 'DENIED' | 'FAILURE';
 
+export type ModelHubCategory =
+  | 'CHAT_REASONING'
+  | 'IMAGE_GENERATION'
+  | 'VIDEO_GENERATION'
+  | 'MUSIC_AUDIO'
+  | 'CODE_STUDIO'
+  | 'SPECIALIZED';
+
+export type ModelConnectionStatus =
+  | 'CONNECTED'
+  | 'IN_SETUP'
+  | 'REQUIRES_KEY'
+  | 'UNAVAILABLE';
+
+export type MarketingAssetType =
+  | 'REEL'
+  | 'STORY'
+  | 'IMAGE_POST'
+  | 'VIDEO_AD'
+  | 'VOICEOVER';
+
+export type MarketingAssetStatus =
+  | 'DRAFT'
+  | 'RESERVED'
+  | 'GENERATING'
+  | 'READY'
+  | 'FAILED'
+  | 'RECONCILED';
+
+export type WatermarkPlacement =
+  | 'BOTTOM_RIGHT'
+  | 'BOTTOM_LEFT'
+  | 'TOP_RIGHT'
+  | 'TOP_LEFT'
+  | 'CENTER';
+
+export type WatermarkStyle =
+  | 'TEXT_ONLY'
+  | 'LOGO_ONLY'
+  | 'COMBINED';
+
+export type MarketingCampaignStatus =
+  | 'ACTIVE'
+  | 'ARCHIVED'
+  | 'COMPLETED';
+
+export type RoutingStrategy =
+  | 'COST_AWARE'
+  | 'QUALITY_AWARE'
+  | 'AVAILABILITY_AWARE'
+  | 'CAPABILITY_BASED';
+
+export type SystemConfigCategory =
+  | 'BRANDING'
+  | 'LOCALIZATION'
+  | 'FEATURE_FLAGS'
+  | 'SUBSCRIPTIONS'
+  | 'PRICING'
+  | 'ROUTING'
+  | 'MAINTENANCE'
+  | 'NOTIFICATIONS'
+  | 'OPERATIONS'
+  | 'SECURITY';
+
 export interface UserEntity {
   id: string;
   email: string;
@@ -74,6 +139,9 @@ export interface UserEntity {
   locale: string;
   isActive: boolean;
   emailVerifiedAt: Date | null;
+  suspendedReason?: string | null;
+  suspendedAt?: Date | null;
+  restrictionsJson?: Record<string, unknown> | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -143,6 +211,14 @@ export interface ModelEntity {
   supportsVision: boolean;
   supportsStreaming: boolean;
   isActive: boolean;
+  hubCategory?: ModelHubCategory;
+  providerName?: string;
+  connectionStatus?: ModelConnectionStatus;
+  capabilities?: string[];
+  limitations?: string[];
+  pointsCost?: number;
+  termsOfUse?: string;
+  directTestSupported?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -509,6 +585,169 @@ export interface CodeStudioRunRecordEntity {
   createdAt: Date;
 }
 
+export interface MarketingTierPolicyEntity {
+  id: string;
+  tierCode: SubscriptionTierCode;
+  displayName: string;
+  includedCampaigns: number;
+  includedReels: number;
+  includedStories: number;
+  includedImages: number;
+  includedVideoAds: number;
+  includedVideoMinutes: number;
+  maxSingleVideoDurationSec: number;
+  includedVoiceoverOps: number;
+  allowPaidOverage: boolean;
+  pointsPerImage: number;
+  pointsPerStory: number;
+  pointsPerReel: number;
+  pointsPerVideoMinute: number;
+  pricePerPointMinor: bigint;
+  currency: CurrencyUnit;
+  watermarkRemovalAllowed: boolean;
+  updatedByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface UserWatermarkPreferenceEntity {
+  id: string;
+  userId: string;
+  enabled: boolean;
+  text: string;
+  placement: WatermarkPlacement;
+  style: WatermarkStyle;
+  opacityPercent: number;
+  scalePercent: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MarketingCampaignScenarioScene {
+  sceneNumber: number;
+  durationSec: number;
+  visualPrompt: string;
+  voiceoverText: string;
+  cameraMovement?: string;
+  soundEffect?: string;
+}
+
+export interface MarketingCampaignScenario {
+  id: string;
+  title: string;
+  concept: string;
+  goal: string;
+  targetFormat: MarketingAssetType;
+  scenes: MarketingCampaignScenarioScene[];
+  voiceoverFullScript: string;
+  caption: string;
+  hashtags: string[];
+  cta: string;
+  estimatedPoints: number;
+}
+
+export interface MarketingCampaignEntity {
+  id: string;
+  userId: string;
+  title: string;
+  businessName: string;
+  businessCategory: string;
+  targetAudience: string;
+  campaignGoal: string;
+  status: MarketingCampaignStatus;
+  briefSummary: string;
+  conversationMessagesJson: Array<{
+    role: 'user' | 'assistant' | 'system';
+    content: string;
+    createdAt: string;
+  }>;
+  scenariosJson: MarketingCampaignScenario[];
+  totalEstimatedPoints: number;
+  totalConsumedPoints: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MarketingAssetEntity {
+  id: string;
+  campaignId: string;
+  userId: string;
+  assetType: MarketingAssetType;
+  title: string;
+  status: MarketingAssetStatus;
+  aspectRatio: string;
+  targetDurationSec: number;
+  actualDurationSec: number | null;
+  scenePrompt: string;
+  voiceoverScript: string | null;
+  captionText: string | null;
+  hashtags: string[];
+  ctaText: string | null;
+  watermarkEnabled: boolean;
+  watermarkPlacement: WatermarkPlacement;
+  watermarkStyle: WatermarkStyle;
+  mediaUrl: string | null;
+  mediaUrlClean: string | null;
+  thumbnailUrl: string | null;
+  consumedPoints: number;
+  consumedQuotaUnit: boolean;
+  requestRecordId: string | null;
+  providerJobId: string | null;
+  providerCostMinor: bigint;
+  failureReason: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SubscriptionPlanConfigEntity {
+  id: string;
+  tierCode: SubscriptionTierCode;
+  displayName: string;
+  description: string;
+  priceIrrMinor: bigint;
+  priceUsdCents: number;
+  durationDays: number;
+  chatDailyLimit: number;
+  apiRpmLimit: number;
+  marketingEnabled: boolean;
+  codeStudioEnabled: boolean;
+  allowedModelCodes: string[];
+  features: string[];
+  effectiveFrom: Date;
+  isActive: boolean;
+  updatedByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface RoutingPolicyEntity {
+  id: string;
+  code: string;
+  strategy: RoutingStrategy;
+  primaryModelCode: string;
+  fallbackModelCodes: string[];
+  providerPriority: string[];
+  timeoutMs: number;
+  maxRetries: number;
+  circuitBreakerThreshold: number;
+  allowCrossProviderFallback: boolean;
+  updatedByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SystemConfigEntity {
+  id: string;
+  key: string;
+  category: SystemConfigCategory;
+  valueJson: unknown;
+  description: string;
+  isSensitive: boolean;
+  updatedByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface LedgerTransactionWithEntries extends LedgerTransactionEntity {
   entries: LedgerEntryEntity[];
 }
@@ -519,29 +758,115 @@ export interface StorageTx {
   findUserById(id: string): Promise<UserEntity | null>;
   listUsers(limit: number): Promise<UserEntity[]>;
   createUser(input: Omit<UserEntity, 'id' | 'createdAt' | 'updatedAt'>): Promise<UserEntity>;
-  updateUser(id: string, patch: Partial<Pick<UserEntity, 'displayName' | 'locale' | 'isActive'>>): Promise<UserEntity>;
+  updateUser(
+    id: string,
+    patch: Partial<
+      Pick<
+        UserEntity,
+        'displayName' | 'locale' | 'isActive' | 'suspendedReason' | 'suspendedAt' | 'restrictionsJson'
+      >
+    >,
+  ): Promise<UserEntity>;
   assignRoleToUser(userId: string, roleCode: string): Promise<void>;
+  replaceUserRoles(userId: string, roleCodes: string[]): Promise<string[]>;
   getUserRoleCodes(userId: string): Promise<string[]>;
   getUserPermissionCodes(userId: string): Promise<string[]>;
+  listRolesWithPermissions(): Promise<Array<{ role: RoleEntity; permissionCodes: string[] }>>;
 
   // Sessions
   createSession(input: Omit<SessionEntity, 'id' | 'createdAt'>): Promise<SessionEntity>;
   findSessionByTokenHash(tokenHash: string): Promise<SessionEntity | null>;
   revokeSession(id: string, revokedAt: Date): Promise<void>;
+  revokeAllUserSessions(userId: string, revokedAt: Date): Promise<number>;
 
   // API Keys
   createApiKey(input: Omit<ApiKeyEntity, 'id' | 'createdAt' | 'updatedAt'>): Promise<ApiKeyEntity>;
   listApiKeysByUser(userId: string): Promise<ApiKeyEntity[]>;
+  listAllApiKeys(): Promise<ApiKeyEntity[]>;
   findApiKeyById(id: string): Promise<ApiKeyEntity | null>;
   findApiKeyByHash(keyHash: string): Promise<ApiKeyEntity | null>;
   updateApiKey(id: string, patch: Partial<Pick<ApiKeyEntity, 'status' | 'rateLimitRpm' | 'spendCapMinor' | 'spentMinor' | 'lastUsedAt' | 'revokedAt'>>): Promise<ApiKeyEntity>;
 
   // Models, Providers & Pricing
   listActiveModels(): Promise<Array<{ model: ModelEntity; activePricing: PricingVersionEntity | null }>>;
+  listAllModels(): Promise<Array<{ model: ModelEntity; activePricing: PricingVersionEntity | null }>>;
   findModelByCode(code: string): Promise<ModelEntity | null>;
   findModelById(id: string): Promise<ModelEntity | null>;
   findActivePricingByModelId(modelId: string): Promise<PricingVersionEntity | null>;
+  createModelWithPricing(input: {
+    code: string;
+    displayName: string;
+    routingProfile: RoutingProfile;
+    contextWindow: number;
+    supportsVision: boolean;
+    supportsStreaming: boolean;
+    isActive: boolean;
+    hubCategory?: ModelHubCategory;
+    providerName?: string;
+    connectionStatus?: ModelConnectionStatus;
+    capabilities?: string[];
+    limitations?: string[];
+    pointsCost?: number;
+    termsOfUse?: string;
+    directTestSupported?: boolean;
+    pricing: {
+      inputPricePer1MMinor: bigint;
+      outputPricePer1MMinor: bigint;
+      overheadPerReqMinor: bigint;
+    };
+  }): Promise<{ model: ModelEntity; activePricing: PricingVersionEntity }>;
+  updateModel(
+    id: string,
+    patch: Partial<
+      Pick<
+        ModelEntity,
+        | 'displayName'
+        | 'routingProfile'
+        | 'contextWindow'
+        | 'supportsVision'
+        | 'supportsStreaming'
+        | 'isActive'
+        | 'hubCategory'
+        | 'providerName'
+        | 'connectionStatus'
+        | 'capabilities'
+        | 'limitations'
+        | 'pointsCost'
+        | 'termsOfUse'
+        | 'directTestSupported'
+      >
+    >,
+  ): Promise<ModelEntity>;
+  upsertModelPricing(
+    modelId: string,
+    pricing: {
+      inputPricePer1MMinor: bigint;
+      outputPricePer1MMinor: bigint;
+      overheadPerReqMinor: bigint;
+    },
+  ): Promise<PricingVersionEntity>;
   listProviders(): Promise<ProviderEntity[]>;
+  findProviderById(id: string): Promise<ProviderEntity | null>;
+  findProviderByCode(code: string): Promise<ProviderEntity | null>;
+  upsertProvider(input: {
+    code: string;
+    displayName: string;
+    baseUrl: string | null;
+    isEnabled: boolean;
+    healthStatus: ProviderHealthStatus;
+  }): Promise<ProviderEntity>;
+  updateProvider(
+    id: string,
+    patch: Partial<Pick<ProviderEntity, 'displayName' | 'baseUrl' | 'isEnabled' | 'healthStatus' | 'lastHealthCheckAt'>>,
+  ): Promise<ProviderEntity>;
+  listProviderModels(providerId?: string): Promise<ProviderModelEntity[]>;
+  upsertProviderModel(input: {
+    providerId: string;
+    modelId: string;
+    upstreamModelId: string;
+    priority: number;
+    isEnabled: boolean;
+  }): Promise<ProviderModelEntity>;
 
   // Wallet & Double-Entry Ledger
   createWalletWithAccounts(userId: string, currency: CurrencyUnit): Promise<WalletEntity>;
@@ -772,6 +1097,161 @@ export interface StorageTx {
   ): Promise<CodeStudioRunRecordEntity>;
   listCodeStudioRunsByUser(userId: string, since?: Date, limit?: number): Promise<CodeStudioRunRecordEntity[]>;
   listCodeStudioRunsByWorkspace(workspaceId: string, limit?: number): Promise<CodeStudioRunRecordEntity[]>;
+
+  // Marketing Agent Policies, Watermarks, Campaigns & Assets
+  listMarketingTierPolicies(): Promise<MarketingTierPolicyEntity[]>;
+  findMarketingTierPolicy(tierCode: SubscriptionTierCode): Promise<MarketingTierPolicyEntity | null>;
+  updateMarketingTierPolicy(
+    tierCode: SubscriptionTierCode,
+    patch: Partial<
+      Pick<
+        MarketingTierPolicyEntity,
+        | 'displayName'
+        | 'includedCampaigns'
+        | 'includedReels'
+        | 'includedStories'
+        | 'includedImages'
+        | 'includedVideoAds'
+        | 'includedVideoMinutes'
+        | 'maxSingleVideoDurationSec'
+        | 'includedVoiceoverOps'
+        | 'allowPaidOverage'
+        | 'pointsPerImage'
+        | 'pointsPerStory'
+        | 'pointsPerReel'
+        | 'pointsPerVideoMinute'
+        | 'pricePerPointMinor'
+        | 'watermarkRemovalAllowed'
+        | 'updatedByUserId'
+      >
+    >,
+  ): Promise<MarketingTierPolicyEntity>;
+  findUserWatermarkPreference(userId: string): Promise<UserWatermarkPreferenceEntity | null>;
+  upsertUserWatermarkPreference(
+    userId: string,
+    patch: Partial<
+      Pick<
+        UserWatermarkPreferenceEntity,
+        'enabled' | 'text' | 'placement' | 'style' | 'opacityPercent' | 'scalePercent'
+      >
+    >,
+  ): Promise<UserWatermarkPreferenceEntity>;
+  createMarketingCampaign(
+    input: Omit<MarketingCampaignEntity, 'id' | 'createdAt' | 'updatedAt'>,
+  ): Promise<MarketingCampaignEntity>;
+  findMarketingCampaignById(id: string): Promise<MarketingCampaignEntity | null>;
+  listMarketingCampaignsByUser(userId: string, limit?: number): Promise<MarketingCampaignEntity[]>;
+  updateMarketingCampaign(
+    id: string,
+    patch: Partial<
+      Pick<
+        MarketingCampaignEntity,
+        | 'title'
+        | 'businessName'
+        | 'businessCategory'
+        | 'targetAudience'
+        | 'campaignGoal'
+        | 'status'
+        | 'briefSummary'
+        | 'conversationMessagesJson'
+        | 'scenariosJson'
+        | 'totalEstimatedPoints'
+        | 'totalConsumedPoints'
+      >
+    >,
+  ): Promise<MarketingCampaignEntity>;
+  deleteMarketingCampaign(id: string): Promise<void>;
+  createMarketingAsset(
+    input: Omit<MarketingAssetEntity, 'id' | 'createdAt' | 'updatedAt'>,
+  ): Promise<MarketingAssetEntity>;
+  findMarketingAssetById(id: string): Promise<MarketingAssetEntity | null>;
+  listMarketingAssetsByCampaign(campaignId: string): Promise<MarketingAssetEntity[]>;
+  listMarketingAssetsByUser(userId: string, limit?: number): Promise<MarketingAssetEntity[]>;
+  updateMarketingAsset(
+    id: string,
+    patch: Partial<
+      Pick<
+        MarketingAssetEntity,
+        | 'status'
+        | 'actualDurationSec'
+        | 'voiceoverScript'
+        | 'captionText'
+        | 'hashtags'
+        | 'ctaText'
+        | 'watermarkEnabled'
+        | 'watermarkPlacement'
+        | 'watermarkStyle'
+        | 'mediaUrl'
+        | 'mediaUrlClean'
+        | 'thumbnailUrl'
+        | 'consumedPoints'
+        | 'consumedQuotaUnit'
+        | 'requestRecordId'
+        | 'providerJobId'
+        | 'providerCostMinor'
+        | 'failureReason'
+      >
+    >,
+  ): Promise<MarketingAssetEntity>;
+
+  // Admin Control Center: Platform-wide Aggregations, Plans, Routing Policy & System Config
+  listAllRequests(limit?: number): Promise<RequestRecordEntity[]>;
+  listAllUsageRecords(limit?: number): Promise<UsageRecordEntity[]>;
+  listAllUserSubscriptions(): Promise<UserSubscriptionEntity[]>;
+  listAllVoiceUsageRecords(limit?: number): Promise<VoiceUsageRecordEntity[]>;
+  listAllMediaGenerations(limit?: number): Promise<MediaGenerationRecordEntity[]>;
+  listAllMarketingCampaigns(limit?: number): Promise<MarketingCampaignEntity[]>;
+  listAllMarketingAssets(limit?: number): Promise<MarketingAssetEntity[]>;
+
+  listSubscriptionPlanConfigs(): Promise<SubscriptionPlanConfigEntity[]>;
+  findSubscriptionPlanConfig(tierCode: SubscriptionTierCode): Promise<SubscriptionPlanConfigEntity | null>;
+  updateSubscriptionPlanConfig(
+    tierCode: SubscriptionTierCode,
+    patch: Partial<
+      Pick<
+        SubscriptionPlanConfigEntity,
+        | 'displayName'
+        | 'description'
+        | 'priceIrrMinor'
+        | 'priceUsdCents'
+        | 'durationDays'
+        | 'chatDailyLimit'
+        | 'apiRpmLimit'
+        | 'marketingEnabled'
+        | 'codeStudioEnabled'
+        | 'allowedModelCodes'
+        | 'features'
+        | 'effectiveFrom'
+        | 'isActive'
+        | 'updatedByUserId'
+      >
+    >,
+  ): Promise<SubscriptionPlanConfigEntity>;
+
+  findRoutingPolicy(code: string): Promise<RoutingPolicyEntity | null>;
+  upsertRoutingPolicy(input: {
+    code: string;
+    strategy: RoutingStrategy;
+    primaryModelCode: string;
+    fallbackModelCodes: string[];
+    providerPriority: string[];
+    timeoutMs: number;
+    maxRetries: number;
+    circuitBreakerThreshold: number;
+    allowCrossProviderFallback: boolean;
+    updatedByUserId: string | null;
+  }): Promise<RoutingPolicyEntity>;
+
+  listSystemConfigs(): Promise<SystemConfigEntity[]>;
+  findSystemConfig(key: string): Promise<SystemConfigEntity | null>;
+  upsertSystemConfig(input: {
+    key: string;
+    category: SystemConfigCategory;
+    valueJson: unknown;
+    description: string;
+    isSensitive: boolean;
+    updatedByUserId: string | null;
+  }): Promise<SystemConfigEntity>;
 }
 
 export interface DataStore extends StorageTx {

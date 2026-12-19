@@ -12,7 +12,35 @@ const envSchema = z.object({
   CORS_ALLOWED_ORIGINS: z.string().default('http://localhost:3000,http://127.0.0.1:3000'),
   RATE_LIMIT_MAX_PER_MIN: z.coerce.number().int().min(5).max(10000).default(120),
   BACKEND_STORAGE_DRIVER: z.enum(['prisma', 'memory']).default('prisma'),
+  // Independent Gemini provider configuration (server-side only)
+  GEMINI_ENABLED: z.string().optional(),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().optional(),
+  // Independent OpenAI-compatible provider configuration (server-side only)
+  OPENAI_COMPAT_ENABLED: z.string().optional(),
+  OPENAI_COMPAT_PROVIDER_CODE: z.string().optional(),
+  OPENAI_COMPAT_DISPLAY_NAME: z.string().optional(),
+  OPENAI_COMPAT_BASE_URL: z.string().optional(),
+  OPENAI_COMPAT_API_KEY: z.string().optional(),
+  OPENAI_COMPAT_MODEL: z.string().optional(),
+  OPENAI_COMPAT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).optional(),
 });
+
+export interface GeminiProviderConfig {
+  enabled: boolean;
+  apiKey: string | undefined;
+  defaultModel: string;
+}
+
+export interface OpenAICompatibleProviderConfig {
+  enabled: boolean;
+  providerCode: string;
+  displayName: string;
+  baseUrl: string | undefined;
+  apiKey: string | undefined;
+  defaultModel: string | undefined;
+  timeoutMs: number;
+}
 
 export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'production';
@@ -25,6 +53,24 @@ export interface AppConfig {
   corsAllowedOrigins: string[];
   rateLimitMaxPerMin: number;
   storageDriver: 'prisma' | 'memory';
+  providers: {
+    gemini: GeminiProviderConfig;
+    openaiCompatible: OpenAICompatibleProviderConfig;
+  };
+}
+
+function parseOptionalBoolean(raw: string | undefined, defaultValue: boolean): boolean {
+  if (raw === undefined || raw.trim() === '') return defaultValue;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
+  if (normalized === 'false' || normalized === '0' || normalized === 'no') return false;
+  return defaultValue;
+}
+
+function sanitizeOptionalString(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -58,6 +104,17 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error('CORS_ALLOWED_ORIGINS must contain at least one explicit origin (wildcard "*" is forbidden).');
   }
 
+  const geminiApiKey = sanitizeOptionalString(data.GEMINI_API_KEY);
+  const geminiEnabled = parseOptionalBoolean(data.GEMINI_ENABLED, Boolean(geminiApiKey));
+
+  const openAiBaseUrl = sanitizeOptionalString(data.OPENAI_COMPAT_BASE_URL);
+  const openAiApiKey = sanitizeOptionalString(data.OPENAI_COMPAT_API_KEY);
+  const openAiModel = sanitizeOptionalString(data.OPENAI_COMPAT_MODEL);
+  const openAiEnabled = parseOptionalBoolean(
+    data.OPENAI_COMPAT_ENABLED,
+    Boolean(openAiBaseUrl || openAiApiKey || openAiModel),
+  );
+
   return {
     nodeEnv: data.NODE_ENV,
     port: data.PORT,
@@ -69,5 +126,21 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
     corsAllowedOrigins,
     rateLimitMaxPerMin: data.RATE_LIMIT_MAX_PER_MIN,
     storageDriver: data.BACKEND_STORAGE_DRIVER,
+    providers: {
+      gemini: {
+        enabled: geminiEnabled,
+        apiKey: geminiApiKey,
+        defaultModel: sanitizeOptionalString(data.GEMINI_MODEL) ?? 'gemini-4-hydrogen',
+      },
+      openaiCompatible: {
+        enabled: openAiEnabled,
+        providerCode: sanitizeOptionalString(data.OPENAI_COMPAT_PROVIDER_CODE) ?? 'openai-compatible',
+        displayName: sanitizeOptionalString(data.OPENAI_COMPAT_DISPLAY_NAME) ?? 'OpenAI-Compatible Provider',
+        baseUrl: openAiBaseUrl,
+        apiKey: openAiApiKey,
+        defaultModel: openAiModel,
+        timeoutMs: data.OPENAI_COMPAT_TIMEOUT_MS ?? 30000,
+      },
+    },
   };
 }

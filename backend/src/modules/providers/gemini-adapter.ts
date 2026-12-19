@@ -1,15 +1,18 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import { AppError } from '../configuration/errors.js';
-import type {
-  ChatCompletionRequest,
-  ChatCompletionResponse,
-  ProviderAdapter,
-  ProviderHealthReport,
-  StreamingChatChunk,
-  TechnicalResearchCitation,
-  TechnicalResearchRequest,
-  TechnicalResearchResponse,
+import {
+  classifyProviderError,
+  isPlaceholderSecret,
+  type ChatCompletionRequest,
+  type ChatCompletionResponse,
+  type ProviderAdapter,
+  type ProviderConfigStatus,
+  type ProviderHealthReport,
+  type StreamingChatChunk,
+  type TechnicalResearchCitation,
+  type TechnicalResearchRequest,
+  type TechnicalResearchResponse,
 } from './contracts.js';
 
 /**
@@ -98,28 +101,80 @@ function extractCitationsFromInteraction(interaction: unknown): TechnicalResearc
   return citations;
 }
 
+export interface GeminiConfigValidationInput {
+  enabled?: boolean;
+  apiKey?: string | undefined;
+  defaultModel?: string | undefined;
+}
+
+export function getGeminiConfigStatus(input: GeminiConfigValidationInput): ProviderConfigStatus {
+  const enabled = Boolean(input.enabled);
+  const missingFields: string[] = [];
+  const issues: string[] = [];
+  const trimmedKey = input.apiKey?.trim();
+  const defaultModel = input.defaultModel?.trim() || 'gemini-4-hydrogen';
+
+  if (!trimmedKey) {
+    missingFields.push('GEMINI_API_KEY');
+  } else if (isPlaceholderSecret(trimmedKey)) {
+    issues.push('GEMINI_API_KEY is invalid or uses a placeholder value.');
+  }
+
+  const configured = missingFields.length === 0 && issues.length === 0;
+  return {
+    providerCode: 'google-gemini',
+    displayName: 'Google Gemini (Interactions API)',
+    providerType: 'gemini',
+    enabled,
+    configured,
+    ready: enabled && configured,
+    defaultModel,
+    hasBaseUrl: false,
+    missingFields,
+    issues,
+  };
+}
+
 export class GeminiProviderAdapter implements ProviderAdapter {
   public readonly providerCode = 'google-gemini';
   public readonly displayName = 'Google Gemini (Interactions API)';
+  public readonly enabled: boolean;
+  public readonly ready: boolean;
+  public readonly defaultModel: string;
   public readonly supportsVision = true;
   public readonly supportsStreaming = true;
   public readonly supportsWebSearch = true;
   public readonly supportedModelMap = GEMINI_MODEL_ROUTING_MAP;
 
+  private readonly apiKey: string;
   private readonly ai: GoogleGenAI;
+  private readonly timeoutMs: number;
+  private lastVerifiedAt: string | null = null;
 
-  constructor(apiKey: string) {
-    if (!apiKey || apiKey.trim().length < 10 || apiKey === 'MY_GEMINI_API_KEY') {
-      throw new AppError(500, 'PROVIDER_NOT_CONNECTED', 'Valid GEMINI_API_KEY is required for GeminiProviderAdapter.');
+  constructor(
+    apiKey: string,
+    options?: { enabled?: boolean; defaultModel?: string; timeoutMs?: number },
+  ) {
+    if (isPlaceholderSecret(apiKey)) {
+      throw new AppError(
+        500,
+        'PROVIDER_NOT_CONNECTED',
+        'Valid non-placeholder GEMINI_API_KEY is required for GeminiProviderAdapter.',
+      );
     }
+    this.apiKey = apiKey.trim();
+    this.enabled = options?.enabled !== false;
+    this.ready = this.enabled;
+    this.defaultModel = options?.defaultModel?.trim() || 'gemini-4-hydrogen';
+    this.timeoutMs = options?.timeoutMs ?? 30000;
     this.ai = new GoogleGenAI({
-      apiKey: apiKey.trim(),
+      apiKey: this.apiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
   }
 
   public resolveUpstreamModel(requestedCode: string): string {
-    return GEMINI_MODEL_ROUTING_MAP[requestedCode] ?? 'gemini-4-hydrogen';
+    return GEMINI_MODEL_ROUTING_MAP[requestedCode] ?? this.defaultModel;
   }
 
   public async chatComplete(request: ChatCompletionRequest): Promise<ChatCompletionResponse> {
@@ -142,16 +197,49 @@ export class GeminiProviderAdapter implements ProviderAdapter {
     }
 
     const combinedInput = promptLines.join('\n\n');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
     try {
-      const interaction = await this.ai.interactions.create({
+      const callPromise = this.ai.interactions.create({
         model: upstreamModel,
         input: combinedInput,
         ...(systemParts.length > 0 ? { system_instruction: systemParts.join('\n\n') } : {}),
         store: false,
       });
 
+      const interaction = await Promise.race([
+        callPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            const timeoutErr = new Error(`Gemini request timed out after ${this.timeoutMs}ms.`);
+            timeoutErr.name = 'TimeoutError';
+            reject(timeoutErr);
+          }, this.timeoutMs);
+          if (request.signal) {
+            if (request.signal.aborted) {
+              clearTimeout(timer);
+              const abortErr = new Error('Gemini request aborted by caller.');
+              abortErr.name = 'AbortError';
+              reject(abortErr);
+              return;
+            }
+            request.signal.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                const abortErr = new Error('Gemini request aborted by caller.');
+                abortErr.name = 'AbortError';
+                reject(abortErr);
+              },
+              { once: true },
+            );
+          }
+        }),
+      ]);
+
       const outputText = (interaction.output_text ?? '').trim();
       const usage = extractUsageFromInteraction(interaction, combinedInput, outputText);
+      this.lastVerifiedAt = new Date().toISOString();
       return {
         providerRequestId: interaction.id ?? `gemini-${crypto.randomUUID()}`,
         upstreamModelId: upstreamModel,
@@ -162,8 +250,9 @@ export class GeminiProviderAdapter implements ProviderAdapter {
         totalLatencyMs: Date.now() - startedAt,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Upstream Gemini call failed.';
-      throw new AppError(502, 'INTERNAL_ERROR', `Upstream AI provider error: ${msg}`);
+      throw classifyProviderError(err, this.providerCode, [this.apiKey]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -188,7 +277,7 @@ export class GeminiProviderAdapter implements ProviderAdapter {
 
   public async researchDocs(request: TechnicalResearchRequest): Promise<TechnicalResearchResponse> {
     const startedAt = Date.now();
-    const upstreamModel = this.resolveUpstreamModel(request.upstreamModelId ?? 'gemini-4-hydrogen');
+    const upstreamModel = this.resolveUpstreamModel(request.upstreamModelId ?? this.defaultModel);
     const stackContext =
       request.technologyStack && request.technologyStack.length > 0
         ? `Project technologies: ${request.technologyStack.join(', ')}.`
@@ -218,6 +307,7 @@ export class GeminiProviderAdapter implements ProviderAdapter {
       const answer = (interaction.output_text ?? '').trim();
       const citations = extractCitationsFromInteraction(interaction);
       const usage = extractUsageFromInteraction(interaction, fullQuery, answer);
+      this.lastVerifiedAt = new Date().toISOString();
 
       return {
         providerCode: this.providerCode,
@@ -228,26 +318,43 @@ export class GeminiProviderAdapter implements ProviderAdapter {
         totalLatencyMs: Date.now() - startedAt,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Technical web search request failed.';
-      throw new AppError(502, 'INTERNAL_ERROR', `Technical search provider error: ${msg}`);
+      throw classifyProviderError(err, this.providerCode, [this.apiKey]);
     }
   }
 
   public async healthCheck(): Promise<ProviderHealthReport> {
+    if (!this.enabled || !this.ready) {
+      return {
+        providerCode: this.providerCode,
+        status: 'UNCONFIGURED',
+        checkedAt: new Date().toISOString(),
+        latencyMs: null,
+        message: 'Google Gemini provider is disabled.',
+      };
+    }
     return {
       providerCode: this.providerCode,
-      status: 'HEALTHY',
+      status: this.lastVerifiedAt ? 'HEALTHY' : 'DEGRADED',
       checkedAt: new Date().toISOString(),
-      latencyMs: 0,
-      message: 'Google Gemini Interactions API configured server-side (gemini-4-hydrogen, gemini-3.5-flash-lite) with Google Search grounding.',
+      latencyMs: null,
+      message: this.lastVerifiedAt
+        ? `Google Gemini configured and last verified at ${this.lastVerifiedAt}.`
+        : 'Google Gemini API key is configured server-side; live upstream connectivity has not been verified by a real request yet.',
     };
   }
 }
 
 export function createGeminiProviderIfConfigured(env: NodeJS.ProcessEnv = process.env): GeminiProviderAdapter | null {
-  const key = env.GEMINI_API_KEY?.trim();
-  if (!key || key === 'MY_GEMINI_API_KEY' || key.length < 10) {
+  const rawEnabled = env.GEMINI_ENABLED?.trim().toLowerCase();
+  if (rawEnabled === 'false' || rawEnabled === '0' || rawEnabled === 'no') {
     return null;
   }
-  return new GeminiProviderAdapter(key);
+  const key = env.GEMINI_API_KEY?.trim();
+  if (isPlaceholderSecret(key)) {
+    return null;
+  }
+  return new GeminiProviderAdapter(key!, {
+    enabled: true,
+    defaultModel: env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen',
+  });
 }

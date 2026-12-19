@@ -1,0 +1,447 @@
+name: AIinALL Android Build & Release
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: "Optional Android versionCode override (positive integer; defaults to android/version.properties)"
+        required: false
+        type: string
+        default: ""
+      version_name:
+        description: "Optional Android versionName override (e.g. 1.0.1; defaults to android/version.properties)"
+        required: false
+        type: string
+        default: ""
+      create_github_release:
+        description: "Create a GitHub Release with signed APK, AAB, and SHA-256 checksums"
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: "Optional release notes summary (Persian or English)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate-and-debug:
+    name: Validate, Test & Build Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@6ed8d7ae15ac7845fec5e065c6c64537af950703 # v4.2.0
+        with:
+          node-version: "22"
+
+      - name: Install Node dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Validate environment configuration & secret boundaries
+        run: node scripts/validate-env.mjs --mode=ci-build
+
+      - name: Run TypeScript checks & automated tests
+        run: |
+          npm run prisma:generate
+          npm run lint
+          npm run backend:build
+          npm run backend:test
+          npm run voice:test
+          npm run media:test
+          npm run i18n:test
+          npm run android:test
+
+      - name: Build production web bundle (public VITE_ variables only)
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_APP_NAME: ${{ vars.VITE_APP_NAME || 'AIinALL' }}
+          VITE_DEFAULT_LOCALE: ${{ vars.VITE_DEFAULT_LOCALE || 'fa' }}
+        run: npm run build
+
+      - name: Sync web bundle into Capacitor Android project
+        run: npx cap sync android
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK (API 35 & Build-Tools 35.0.0)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager not found at $SDKMANAGER"
+            exit 1
+          fi
+          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+      - name: Setup Gradle & validate Gradle Wrapper integrity
+        uses: gradle/actions/setup-gradle@417ae3ccd767c252f5661f1ace9f835f967918e0 # v4.3.1
+        with:
+          validate-wrappers: true
+
+      - name: Validate Gradle configuration & run Android debug unit tests
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --version
+          ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Verify Debug APK artifact integrity
+        run: |
+          DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$DEBUG_APK" ]; then
+            echo "::error::Expected Debug APK not found or empty: $DEBUG_APK"
+            exit 1
+          fi
+          mkdir -p release-artifacts/debug
+          cp "$DEBUG_APK" release-artifacts/debug/app-debug.apk
+          (cd release-artifacts/debug && sha256sum app-debug.apk > SHA256SUMS.txt)
+          ls -lh release-artifacts/debug/app-debug.apk
+          cat release-artifacts/debug/SHA256SUMS.txt
+
+      - name: Upload Debug APK & test reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aiinall-android-debug-${{ github.run_number }}
+          path: |
+            release-artifacts/debug/app-debug.apk
+            release-artifacts/debug/SHA256SUMS.txt
+            android/app/build/reports/tests/testDebugUnitTest/
+          retention-days: 14
+          if-no-files-found: error
+
+  build-and-sign-release:
+    name: Build, Sign & Verify Release APK + AAB
+    needs: validate-and-debug
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version_code: ${{ steps.resolve_version.outputs.version_code }}
+      version_name: ${{ steps.resolve_version.outputs.version_name }}
+      artifact_name: ${{ steps.resolve_version.outputs.artifact_name }}
+      cert_sha256: ${{ steps.verify_signatures.outputs.cert_sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Validate required Android release signing secrets (names only, zero value exposure)
+        env:
+          HAS_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          missing=()
+          [ "$HAS_KEYSTORE_B64" = "true" ] || missing+=("ANDROID_KEYSTORE_BASE64")
+          [ "$HAS_KEYSTORE_PASS" = "true" ] || missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ "$HAS_KEY_ALIAS" = "true" ] || missing+=("ANDROID_KEY_ALIAS")
+          [ "$HAS_KEY_PASS" = "true" ] || missing+=("ANDROID_KEY_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Release signing blocked — missing required GitHub Secrets: ${missing[*]}"
+            echo "Run scripts/android-release-setup.sh from Termux to bootstrap your signing keystore and GitHub Secrets."
+            exit 1
+          fi
+          echo "All 4 required Android signing secrets are configured."
+
+      - name: Resolve & validate Android release version
+        id: resolve_version
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -euo pipefail
+          FILE_CODE="$(grep -E '^VERSION_CODE=' android/version.properties | cut -d'=' -f2 | tr -d '[:space:]')"
+          FILE_NAME="$(grep -E '^VERSION_NAME=' android/version.properties | cut -d'=' -f2 | tr -d '[:space:]')"
+          VERSION_CODE="${INPUT_VERSION_CODE:-$FILE_CODE}"
+          VERSION_NAME="${INPUT_VERSION_NAME:-$FILE_NAME}"
+
+          if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid versionCode '$VERSION_CODE' — must be a positive integer."
+            exit 1
+          fi
+          if ! [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid versionName '$VERSION_NAME' — expected semantic version (e.g. 1.0.0)."
+            exit 1
+          fi
+
+          ARTIFACT_NAME="aiinall-android-release-v${VERSION_NAME}-b${VERSION_CODE}"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@6ed8d7ae15ac7845fec5e065c6c64537af950703 # v4.2.0
+        with:
+          node-version: "22"
+
+      - name: Install Node dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build production web bundle & sync Capacitor Android
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_APP_NAME: ${{ vars.VITE_APP_NAME || 'AIinALL' }}
+          VITE_DEFAULT_LOCALE: ${{ vars.VITE_DEFAULT_LOCALE || 'fa' }}
+        run: |
+          npm run build
+          npx cap sync android
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK (API 35 & Build-Tools 35.0.0)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager not found at $SDKMANAGER"
+            exit 1
+          fi
+          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+      - name: Setup Gradle & validate Gradle Wrapper integrity
+        uses: gradle/actions/setup-gradle@417ae3ccd767c252f5661f1ace9f835f967918e0 # v4.3.1
+        with:
+          validate-wrappers: true
+
+      - name: Materialize temporary release keystore outside workspace
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_DIR="${RUNNER_TEMP}/aiinall-signing"
+          mkdir -p "$KEYSTORE_DIR"
+          chmod 700 "$KEYSTORE_DIR"
+          KEYSTORE_FILE="${KEYSTORE_DIR}/release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded Android release keystore is empty."
+            exit 1
+          fi
+          echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Run release unit tests & build signed APK + AAB
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_CODE: ${{ steps.resolve_version.outputs.version_code }}
+          ANDROID_VERSION_NAME: ${{ steps.resolve_version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew testReleaseUnitTest assembleRelease bundleRelease \
+            -PversionCode="${ANDROID_VERSION_CODE}" \
+            -PversionName="${ANDROID_VERSION_NAME}" \
+            --stacktrace
+
+      - name: Verify APK & AAB cryptographic signatures and signing identity consistency
+        id: verify_signatures
+        env:
+          ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/verify-signing.sh
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          AAB_PATH="android/app/build/outputs/bundle/release/app-release.aab"
+          CERT_SHA256="$(./scripts/verify-signing.sh --apk "$APK_PATH" --aab "$AAB_PATH" --print-sha256)"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Package release artifacts, checksums, metadata & release notes
+        env:
+          VERSION_CODE: ${{ steps.resolve_version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.resolve_version.outputs.version_name }}
+          CERT_SHA256: ${{ steps.verify_signatures.outputs.cert_sha256 }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="release-artifacts/release"
+          mkdir -p "$OUT_DIR"
+
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          AAB_SRC="android/app/build/outputs/bundle/release/app-release.aab"
+
+          if [ ! -s "$APK_SRC" ] || [ ! -s "$AAB_SRC" ]; then
+            echo "::error::Signed release APK or AAB is missing or empty."
+            exit 1
+          fi
+
+          cp "$APK_SRC" "$OUT_DIR/app-release.apk"
+          cp "$AAB_SRC" "$OUT_DIR/app-release.aab"
+
+          (cd "$OUT_DIR" && sha256sum app-release.apk app-release.aab > SHA256SUMS.txt)
+
+          export APK_SHA256="$(awk '/app-release\.apk$/ {print $1}' "$OUT_DIR/SHA256SUMS.txt")"
+          export AAB_SHA256="$(awk '/app-release\.aab$/ {print $1}' "$OUT_DIR/SHA256SUMS.txt")"
+          export APK_BYTES="$(stat -c%s "$OUT_DIR/app-release.apk")"
+          export AAB_BYTES="$(stat -c%s "$OUT_DIR/app-release.aab")"
+          export BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          node -e '
+            const fs = require("node:fs");
+            const meta = {
+              appId: "ai.aiinall.app",
+              appName: "AIinALL",
+              versionCode: Number(process.env.VERSION_CODE),
+              versionName: process.env.VERSION_NAME,
+              commitSha: process.env.GITHUB_SHA,
+              gitRef: process.env.GITHUB_REF_NAME,
+              workflowRunId: process.env.GITHUB_RUN_ID,
+              workflowRunNumber: process.env.GITHUB_RUN_NUMBER,
+              builtAtUtc: process.env.BUILT_AT,
+              signingCertificateSha256: process.env.CERT_SHA256,
+              artifacts: {
+                apk: { file: "app-release.apk", bytes: Number(process.env.APK_BYTES), sha256: process.env.APK_SHA256 },
+                aab: { file: "app-release.aab", bytes: Number(process.env.AAB_BYTES), sha256: process.env.AAB_SHA256 }
+              }
+            };
+            fs.writeFileSync("release-artifacts/release/release-metadata.json", JSON.stringify(meta, null, 2) + "\n");
+          '
+
+          cat > "$OUT_DIR/RELEASE_NOTES.md" <<EOF
+          # AIinALL Android Release v${VERSION_NAME} (Build ${VERSION_CODE})
+
+          - **Application ID:** \`ai.aiinall.app\`
+          - **Version:** \`${VERSION_NAME}\` (\`versionCode=${VERSION_CODE}\`)
+          - **Commit:** \`${GITHUB_SHA}\`
+          - **Built (UTC):** \`${BUILT_AT}\`
+          - **Signing Certificate SHA-256:** \`${CERT_SHA256}\`
+
+          ## Release Notes
+          ${CUSTOM_NOTES:-Automated production build generated and cryptographically verified by AIinALL GitHub Actions release pipeline.}
+
+          ## Verified Artifacts & Checksums (SHA-256)
+          - \`app-release.apk\` (${APK_BYTES} bytes): \`${APK_SHA256}\`
+          - \`app-release.aab\` (${AAB_BYTES} bytes): \`${AAB_SHA256}\`
+
+          ## Store Distribution
+          - **Myket / Direct Android Install:** Upload \`app-release.apk\` (or \`app-release.aab\` where supported).
+          - **Google Play:** Upload \`app-release.aab\` manually after explicit release review.
+          EOF
+
+      - name: Securely delete temporary keystore file
+        if: always()
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_PATH:-}" ] && [ -f "${ANDROID_KEYSTORE_PATH}" ]; then
+            if command -v shred >/dev/null 2>&1; then
+              shred -u -z -n 3 "${ANDROID_KEYSTORE_PATH}"
+            else
+              rm -f "${ANDROID_KEYSTORE_PATH}"
+            fi
+          fi
+          rm -rf "${RUNNER_TEMP}/aiinall-signing"
+
+      - name: Upload verified signed release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.resolve_version.outputs.artifact_name }}
+          path: |
+            release-artifacts/release/app-release.apk
+            release-artifacts/release/app-release.aab
+            release-artifacts/release/SHA256SUMS.txt
+            release-artifacts/release/release-metadata.json
+            release-artifacts/release/RELEASE_NOTES.md
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Write release summary report
+        if: always()
+        run: |
+          if [ -f release-artifacts/release/RELEASE_NOTES.md ]; then
+            cat release-artifacts/release/RELEASE_NOTES.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## AIinALL Android Release Failed" >> "$GITHUB_STEP_SUMMARY"
+            echo "Inspect the failing step logs above. No secrets were printed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish-github-release:
+    name: Create GitHub Release (Explicitly Enabled)
+    needs: build-and-sign-release
+    if: github.event_name == 'workflow_dispatch' && inputs.create_github_release == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build-and-sign-release.outputs.artifact_name }}
+          path: release-download
+
+      - name: Verify downloaded checksums before publishing GitHub Release
+        working-directory: release-download
+        run: sha256sum -c SHA256SUMS.txt
+
+      - name: Create GitHub Release with signed APK & AAB
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: v${{ needs.build-and-sign-release.outputs.version_name }}+b${{ needs.build-and-sign-release.outputs.version_code }}
+          VERSION_NAME: ${{ needs.build-and-sign-release.outputs.version_name }}
+          VERSION_CODE: ${{ needs.build-and-sign-release.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG_NAME" \
+            release-download/app-release.apk \
+            release-download/app-release.aab \
+            release-download/SHA256SUMS.txt \
+            release-download/release-metadata.json \
+            --title "AIinALL Android v${VERSION_NAME} (Build ${VERSION_CODE})" \
+            --notes-file release-download/RELEASE_NOTES.md \
+            --target "$GITHUB_SHA"

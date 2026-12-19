@@ -15,7 +15,12 @@ export const REDACTED_LOG_PATHS = [
   '*.secret',
   '*.sessionSecret',
   '*.apiKey',
+  '*.api_key',
+  '*.authorization',
   '*.rawKey',
+  '*.GEMINI_API_KEY',
+  '*.OPENAI_COMPAT_API_KEY',
+  '*.UPSTREAM_ZHARF_API_KEY',
   '*.databaseUrl',
   '*.DATABASE_URL',
 ];

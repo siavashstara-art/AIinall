@@ -1,0 +1,15 @@
+{
+	"appId": "ai.aiinall.app",
+	"appName": "AIinALL",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": false
+	},
+	"android": {
+		"allowMixedContent": false,
+		"captureInput": true,
+		"webContentsDebuggingEnabled": false,
+		"backgroundColor": "#070B14"
+	}
+}

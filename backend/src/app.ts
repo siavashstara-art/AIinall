@@ -5,6 +5,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { registerAdministrationRoutes } from './modules/administration/index.js';
+import { AdminControlCenterService } from './modules/administration/service.js';
 import { ApiKeysService, registerApiKeysRoutes } from './modules/api-keys/index.js';
 import { AuditLogService } from './modules/audit-logs/service.js';
 import { registerAuthRoutes } from './modules/authentication/routes.js';
@@ -26,6 +27,14 @@ import { registerMediaEntitlementRoutes } from './modules/media-entitlements/rou
 import { MediaEntitlementService } from './modules/media-entitlements/service.js';
 import { ModelsService, registerModelsRoutes } from './modules/models/index.js';
 import { ProviderRegistry } from './modules/providers/contracts.js';
+import {
+  GeminiProviderAdapter,
+  getGeminiConfigStatus,
+} from './modules/providers/gemini-adapter.js';
+import {
+  OpenAICompatibleProviderAdapter,
+  getOpenAICompatibleConfigStatus,
+} from './modules/providers/openai-compatible-adapter.js';
 import { registerRoutingRoutes, RoutingOrchestratorService } from './modules/routing/index.js';
 import { registerUsageRoutes, UsageService } from './modules/usage/index.js';
 import { registerUsersRoutes, UsersService } from './modules/users/index.js';
@@ -52,6 +61,7 @@ export interface BackendContainer {
     voiceQuotas: VoiceQuotaService;
     mediaEntitlements: MediaEntitlementService;
     codeStudio: CodeStudioService;
+    admin: AdminControlCenterService;
   };
 }
 
@@ -105,7 +115,7 @@ export async function buildBackendApp(options?: {
       callback(new Error('Origin not allowed by CORS policy.'), false);
     },
     credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Correlation-Id'],
   });
 
@@ -180,6 +190,43 @@ export async function buildBackendApp(options?: {
   const wallet = new WalletService(store, ledger, audit);
   const models = new ModelsService(store);
   const providers = new ProviderRegistry();
+  // Register independent provider configuration statuses (incomplete/disabled never mark ready)
+  const geminiStatus = getGeminiConfigStatus(config.providers.gemini);
+  providers.registerConfigStatus(geminiStatus);
+  if (geminiStatus.ready && config.providers.gemini.apiKey) {
+    providers.register(
+      new GeminiProviderAdapter(config.providers.gemini.apiKey, {
+        enabled: true,
+        defaultModel: config.providers.gemini.defaultModel,
+      }),
+    );
+  }
+
+  const openAiStatus = getOpenAICompatibleConfigStatus({
+    ...config.providers.openaiCompatible,
+    requireHttps: config.nodeEnv === 'production',
+  });
+  providers.registerConfigStatus(openAiStatus);
+  if (
+    openAiStatus.ready &&
+    config.providers.openaiCompatible.baseUrl &&
+    config.providers.openaiCompatible.apiKey &&
+    config.providers.openaiCompatible.defaultModel
+  ) {
+    providers.register(
+      new OpenAICompatibleProviderAdapter({
+        providerCode: config.providers.openaiCompatible.providerCode,
+        displayName: config.providers.openaiCompatible.displayName,
+        baseUrl: config.providers.openaiCompatible.baseUrl,
+        apiKey: config.providers.openaiCompatible.apiKey,
+        defaultModel: config.providers.openaiCompatible.defaultModel,
+        timeoutMs: config.providers.openaiCompatible.timeoutMs,
+        enabled: true,
+        requireHttps: config.nodeEnv === 'production',
+      }),
+    );
+  }
+
   const routing = new RoutingOrchestratorService(store, models, ledger, providers, audit);
   const usage = new UsageService(store);
   const apiKeys = new ApiKeysService(store, audit, config);
@@ -197,6 +244,8 @@ export async function buildBackendApp(options?: {
     githubClient,
   );
 
+  const admin = new AdminControlCenterService(store, ledger, providers, audit, config);
+
   // Register versioned /api/v1/* endpoints
   registerAuthRoutes(app, auth);
   registerUsersRoutes(app, users, auth);
@@ -212,6 +261,7 @@ export async function buildBackendApp(options?: {
     store,
     ledger,
     audit,
+    adminService: admin,
     authService: auth,
     authzService: authz,
   });
@@ -236,6 +286,7 @@ export async function buildBackendApp(options?: {
       voiceQuotas,
       mediaEntitlements,
       codeStudio,
+      admin,
     },
   };
 }

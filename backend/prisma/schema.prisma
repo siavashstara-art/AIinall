@@ -59,6 +59,7 @@ enum RequestChannel {
   IMAGE_GEN
   VIDEO_GEN
   CODE_STUDIO
+  MARKETING_AGENT
 }
 
 enum CodeStudioWorkspaceSource {
@@ -157,10 +158,13 @@ model User {
   passwordHash    String        @map("password_hash")
   displayName     String        @map("display_name")
   locale          String        @default("fa")
-  isActive        Boolean       @default(true) @map("is_active")
-  emailVerifiedAt DateTime?     @map("email_verified_at") @db.Timestamptz(3)
-  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  isActive         Boolean       @default(true) @map("is_active")
+  emailVerifiedAt  DateTime?     @map("email_verified_at") @db.Timestamptz(3)
+  suspendedReason  String?       @map("suspended_reason")
+  suspendedAt      DateTime?     @map("suspended_at") @db.Timestamptz(3)
+  restrictionsJson Json?         @map("restrictions_json")
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   sessions           Session[]
   userRoles          UserRole[]
@@ -177,6 +181,9 @@ model User {
   subscriptionSnapshots SubscriptionEntitlementSnapshot[]
   codeStudioWorkspaces  CodeStudioWorkspace[]
   codeStudioRuns        CodeStudioRunRecord[]
+  watermarkPreference   UserWatermarkPreference?
+  marketingCampaigns    MarketingCampaign[]
+  marketingAssets       MarketingAsset[]
 
   @@index([isActive])
   @@map("users")
@@ -298,10 +305,18 @@ model Model {
   routingProfile    RoutingProfile @map("routing_profile")
   contextWindow     Int            @map("context_window")
   supportsVision    Boolean        @default(false) @map("supports_vision")
-  supportsStreaming Boolean        @default(true) @map("supports_streaming")
-  isActive          Boolean        @default(true) @map("is_active")
-  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  supportsStreaming   Boolean        @default(true) @map("supports_streaming")
+  isActive            Boolean        @default(true) @map("is_active")
+  hubCategory         String?        @default("CHAT_REASONING") @map("hub_category")
+  providerName        String?        @map("provider_name")
+  connectionStatus    String?        @default("IN_SETUP") @map("connection_status")
+  capabilities        String[]       @default([])
+  limitations         String[]       @default([])
+  pointsCost          Int?           @default(1) @map("points_cost")
+  termsOfUse          String?        @map("terms_of_use")
+  directTestSupported Boolean?       @default(false) @map("direct_test_supported")
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   providerModels  ProviderModel[]
   pricingVersions PricingVersion[]
@@ -461,6 +476,7 @@ model RequestRecord {
   voiceUsageRecord   VoiceUsageRecord?
   mediaGeneration    MediaGenerationRecord?
   codeStudioRun      CodeStudioRunRecord?
+  marketingAsset     MarketingAsset?
   ledgerTransactions LedgerTransaction[]
 
   @@index([userId, createdAt])
@@ -780,5 +796,214 @@ model CodeStudioRunRecord {
   @@index([workspaceId, createdAt])
   @@map("code_studio_run_records")
 }
+
+enum MarketingAssetType {
+  REEL
+  STORY
+  IMAGE_POST
+  VIDEO_AD
+  VOICEOVER
+}
+
+enum MarketingAssetStatus {
+  DRAFT
+  RESERVED
+  GENERATING
+  READY
+  FAILED
+  RECONCILED
+}
+
+enum WatermarkPlacement {
+  BOTTOM_RIGHT
+  BOTTOM_LEFT
+  TOP_RIGHT
+  TOP_LEFT
+  CENTER
+}
+
+enum WatermarkStyle {
+  TEXT_ONLY
+  LOGO_ONLY
+  COMBINED
+}
+
+enum MarketingCampaignStatus {
+  ACTIVE
+  ARCHIVED
+  COMPLETED
+}
+
+model MarketingTierPolicy {
+  id                        String               @id @default(uuid()) @db.Uuid
+  tierCode                  SubscriptionTierCode @unique @map("tier_code")
+  displayName               String               @map("display_name")
+  includedCampaigns         Int                  @default(1) @map("included_campaigns")
+  includedReels             Int                  @default(1) @map("included_reels")
+  includedStories           Int                  @default(2) @map("included_stories")
+  includedImages            Int                  @default(5) @map("included_images")
+  includedVideoAds          Int                  @default(1) @map("included_video_ads")
+  includedVideoMinutes      Int                  @default(3) @map("included_video_minutes")
+  maxSingleVideoDurationSec Int                  @default(60) @map("max_single_video_duration_sec")
+  includedVoiceoverOps      Int                  @default(5) @map("included_voiceover_ops")
+  allowPaidOverage          Boolean              @default(false) @map("allow_paid_overage")
+  pointsPerImage            Int                  @default(1) @map("points_per_image")
+  pointsPerStory            Int                  @default(2) @map("points_per_story")
+  pointsPerReel             Int                  @default(4) @map("points_per_reel")
+  pointsPerVideoMinute      Int                  @default(8) @map("points_per_video_minute")
+  pricePerPointMinor        BigInt               @default(2000) @map("price_per_point_minor")
+  currency                  CurrencyUnit         @default(IRR_TOMAN)
+  watermarkRemovalAllowed   Boolean              @default(false) @map("watermark_removal_allowed")
+  updatedByUserId           String?              @map("updated_by_user_id") @db.Uuid
+  createdAt                 DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                 DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("marketing_tier_policies")
+}
+
+model UserWatermarkPreference {
+  id             String             @id @default(uuid()) @db.Uuid
+  userId         String             @unique @map("user_id") @db.Uuid
+  enabled        Boolean            @default(true)
+  text           String             @default("AIinALL")
+  placement      WatermarkPlacement @default(BOTTOM_RIGHT)
+  style          WatermarkStyle     @default(COMBINED)
+  opacityPercent Int                @default(80) @map("opacity_percent")
+  scalePercent   Int                @default(15) @map("scale_percent")
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_watermark_preferences")
+}
+
+model MarketingCampaign {
+  id                       String                  @id @default(uuid()) @db.Uuid
+  userId                   String                  @map("user_id") @db.Uuid
+  title                    String
+  businessName             String                  @map("business_name")
+  businessCategory         String                  @map("business_category")
+  targetAudience           String                  @map("target_audience")
+  campaignGoal             String                  @map("campaign_goal")
+  status                   MarketingCampaignStatus @default(ACTIVE)
+  briefSummary             String                  @default("") @map("brief_summary")
+  conversationMessagesJson Json                    @default("[]") @map("conversation_messages_json")
+  scenariosJson            Json                    @default("[]") @map("scenarios_json")
+  totalEstimatedPoints     Int                     @default(0) @map("total_estimated_points")
+  totalConsumedPoints      Int                     @default(0) @map("total_consumed_points")
+  createdAt                DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assets MarketingAsset[]
+
+  @@index([userId, updatedAt])
+  @@map("marketing_campaigns")
+}
+
+model MarketingAsset {
+  id                 String               @id @default(uuid()) @db.Uuid
+  campaignId         String               @map("campaign_id") @db.Uuid
+  userId             String               @map("user_id") @db.Uuid
+  assetType          MarketingAssetType   @map("asset_type")
+  title              String
+  status             MarketingAssetStatus @default(DRAFT)
+  aspectRatio        String               @default("9:16") @map("aspect_ratio")
+  targetDurationSec  Int                  @default(30) @map("target_duration_sec")
+  actualDurationSec  Int?                 @map("actual_duration_sec")
+  scenePrompt        String               @map("scene_prompt")
+  voiceoverScript    String?              @map("voiceover_script")
+  captionText        String?              @map("caption_text")
+  hashtags           String[]             @default([])
+  ctaText            String?              @map("cta_text")
+  watermarkEnabled   Boolean              @default(true) @map("watermark_enabled")
+  watermarkPlacement WatermarkPlacement   @default(BOTTOM_RIGHT) @map("watermark_placement")
+  watermarkStyle     WatermarkStyle       @default(COMBINED) @map("watermark_style")
+  mediaUrl           String?              @map("media_url")
+  mediaUrlClean      String?              @map("media_url_clean")
+  thumbnailUrl       String?              @map("thumbnail_url")
+  consumedPoints     Int                  @default(0) @map("consumed_points")
+  consumedQuotaUnit  Boolean              @default(false) @map("consumed_quota_unit")
+  requestRecordId    String?              @unique @map("request_record_id") @db.Uuid
+  providerJobId      String?              @map("provider_job_id")
+  providerCostMinor  BigInt               @default(0) @map("provider_cost_minor")
+  failureReason      String?              @map("failure_reason")
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  campaign      MarketingCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user          User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+  requestRecord RequestRecord?    @relation(fields: [requestRecordId], references: [id], onDelete: Restrict)
+
+  @@index([campaignId, createdAt])
+  @@index([userId, createdAt])
+  @@map("marketing_assets")
+}
+
+enum RoutingStrategy {
+  COST_AWARE
+  QUALITY_AWARE
+  AVAILABILITY_AWARE
+  CAPABILITY_BASED
+}
+
+model SubscriptionPlanConfig {
+  id                String               @id @default(uuid()) @db.Uuid
+  tierCode          SubscriptionTierCode @unique @map("tier_code")
+  displayName       String               @map("display_name")
+  description       String               @default("")
+  priceIrrMinor     BigInt               @default(0) @map("price_irr_minor")
+  priceUsdCents     Int                  @default(0) @map("price_usd_cents")
+  durationDays      Int                  @default(30) @map("duration_days")
+  chatDailyLimit    Int                  @default(25) @map("chat_daily_limit")
+  apiRpmLimit       Int                  @default(30) @map("api_rpm_limit")
+  marketingEnabled  Boolean              @default(true) @map("marketing_enabled")
+  codeStudioEnabled Boolean              @default(false) @map("code_studio_enabled")
+  allowedModelCodes String[]             @default([]) @map("allowed_model_codes")
+  features          String[]             @default([])
+  effectiveFrom     DateTime             @default(now()) @map("effective_from") @db.Timestamptz(3)
+  isActive          Boolean              @default(true) @map("is_active")
+  updatedByUserId   String?              @map("updated_by_user_id") @db.Uuid
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("subscription_plan_configs")
+}
+
+model RoutingPolicy {
+  id                         String          @id @default(uuid()) @db.Uuid
+  code                       String          @unique
+  strategy                   RoutingStrategy @default(AVAILABILITY_AWARE)
+  primaryModelCode           String          @map("primary_model_code")
+  fallbackModelCodes         String[]        @default([]) @map("fallback_model_codes")
+  providerPriority           String[]        @default([]) @map("provider_priority")
+  timeoutMs                  Int             @default(30000) @map("timeout_ms")
+  maxRetries                 Int             @default(2) @map("max_retries")
+  circuitBreakerThreshold    Int             @default(5) @map("circuit_breaker_threshold")
+  allowCrossProviderFallback Boolean         @default(true) @map("allow_cross_provider_fallback")
+  updatedByUserId            String?         @map("updated_by_user_id") @db.Uuid
+  createdAt                  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                  DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("routing_policies")
+}
+
+model SystemConfig {
+  id              String   @id @default(uuid()) @db.Uuid
+  key             String   @unique
+  category        String
+  valueJson       Json     @map("value_json")
+  description     String   @default("")
+  isSensitive     Boolean  @default(false) @map("is_sensitive")
+  updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([category])
+  @@map("system_configs")
+}
+
+
 
 

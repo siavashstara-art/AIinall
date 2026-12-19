@@ -12,21 +12,34 @@ export interface RecordAuditInput {
   metadata?: Record<string, unknown> | null;
 }
 
-const SENSITIVE_KEY_PATTERN = /(password|secret|token|apikey|authorization|cookie|hash)/i;
+const SENSITIVE_KEY_PATTERN =
+  /(password|secret|token|api[-_]?key|authorization|cookie|hash|credential|private[-_]?key|keystore|bearer)/i;
+
+function sanitizeValue(value: unknown, depth = 0): unknown {
+  if (depth > 8) return '[TRUNCATED]';
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'bigint') return value.toString();
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_KEY_PATTERN.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = sanitizeValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+}
 
 function sanitizeMetadata(meta?: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!meta) return null;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(meta)) {
-    if (SENSITIVE_KEY_PATTERN.test(k)) {
-      out[k] = '[REDACTED]';
-    } else if (typeof v === 'bigint') {
-      out[k] = v.toString();
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
+  return sanitizeValue(meta, 0) as Record<string, unknown>;
 }
 
 export class AuditLogService {

@@ -117,11 +117,16 @@ export function generateUnifiedDiff(filePath: string, beforeContent: string, aft
 
   const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
   for (let i = m - 1; i >= 0; i--) {
+    const row = dp[i];
+    const nextRow = dp[i + 1];
+    if (!row || !nextRow) continue;
     for (let j = n - 1; j >= 0; j--) {
       if (oldLines[i] === newLines[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
+        row[j] = (nextRow[j + 1] ?? 0) + 1;
       } else {
-        dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        const opt1 = nextRow[j] ?? 0;
+        const opt2 = row[j + 1] ?? 0;
+        row[j] = opt1 >= opt2 ? opt1 : opt2;
       }
     }
   }
@@ -130,20 +135,24 @@ export function generateUnifiedDiff(filePath: string, beforeContent: string, aft
   let i = 0;
   let j = 0;
   while (i < m && j < n) {
-    if (oldLines[i] === newLines[j]) {
-      ops.push({ type: ' ', text: oldLines[i] });
+    const oldLine = oldLines[i] ?? '';
+    const newLine = newLines[j] ?? '';
+    const nextRowVal = dp[i + 1]?.[j] ?? 0;
+    const currRowVal = dp[i]?.[j + 1] ?? 0;
+    if (oldLine === newLine) {
+      ops.push({ type: ' ', text: oldLine });
       i++;
       j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      ops.push({ type: '-', text: oldLines[i] });
+    } else if (nextRowVal >= currRowVal) {
+      ops.push({ type: '-', text: oldLine });
       i++;
     } else {
-      ops.push({ type: '+', text: newLines[j] });
+      ops.push({ type: '+', text: newLine });
       j++;
     }
   }
-  while (i < m) ops.push({ type: '-', text: oldLines[i++] });
-  while (j < n) ops.push({ type: '+', text: newLines[j++] });
+  while (i < m) ops.push({ type: '-', text: oldLines[i++] ?? '' });
+  while (j < n) ops.push({ type: '+', text: newLines[j++] ?? '' });
 
   const hasChanges = ops.some((o) => o.type !== ' ');
   if (!hasChanges) {
@@ -405,11 +414,11 @@ function parseDiagnosticsFromOutput(output: string): FileDiagnostic[] {
     const tsMatch = /^([^\s(]+)\((\d+),(\d+)\):\s+(error|warning)\s+(.+)$/.exec(line.trim());
     if (tsMatch) {
       diagnostics.push({
-        path: tsMatch[1],
-        line: Number(tsMatch[2]),
-        column: Number(tsMatch[3]),
-        severity: tsMatch[4] as 'error' | 'warning',
-        message: tsMatch[5],
+        path: tsMatch[1] ?? 'unknown',
+        line: Number(tsMatch[2] ?? '1'),
+        column: Number(tsMatch[3] ?? '1'),
+        severity: (tsMatch[4] ?? 'error') as 'error' | 'warning',
+        message: tsMatch[5] ?? 'TypeScript compilation issue',
         source: 'tsc',
       });
       continue;
@@ -418,10 +427,11 @@ function parseDiagnosticsFromOutput(output: string): FileDiagnostic[] {
     // Node.js SyntaxError format: /path/to/file.mjs:14
     const nodeMatch = /([a-zA-Z0-9._/\-]+\.(?:mjs|js|cjs|ts|tsx)):(\d+)(?::(\d+))?/.exec(line);
     if (nodeMatch && /Error|AssertionError|SyntaxError|TypeError|ReferenceError/.test(output)) {
-      const normalized = nodeMatch[1].replace(/^.*\/(src|tests|lib|app)\//, '$1/');
+      const capturedPath = nodeMatch[1] ?? 'unknown';
+      const normalized = capturedPath.replace(/^.*\/(src|tests|lib|app)\//, '$1/');
       diagnostics.push({
         path: normalized,
-        line: Number(nodeMatch[2]),
+        line: Number(nodeMatch[2] ?? '1'),
         column: nodeMatch[3] ? Number(nodeMatch[3]) : 1,
         severity: 'error',
         message: line.trim().slice(0, 220),
@@ -673,13 +683,14 @@ export class CodeStudioSandboxManager {
           const text = await fsp.readFile(full, 'utf8');
           const lines = text.split(/\r?\n/);
           for (let i = 0; i < lines.length; i++) {
-            const idx = lines[i].toLowerCase().indexOf(needle);
+            const currentLine = lines[i] ?? '';
+            const idx = currentLine.toLowerCase().indexOf(needle);
             if (idx !== -1) {
               matches.push({
                 path: rel,
                 line: i + 1,
                 column: idx + 1,
-                snippet: lines[i].trim().slice(0, 180),
+                snippet: currentLine.trim().slice(0, 180),
               });
               if (matches.length >= 100) break;
             }

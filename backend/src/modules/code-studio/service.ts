@@ -761,8 +761,9 @@ export class CodeStudioService {
         resolved: false,
         timestamp: new Date().toISOString(),
       });
-    } else if (nextErrorHistory.length > 0 && !nextErrorHistory[0].resolved) {
-      nextErrorHistory[0] = { ...nextErrorHistory[0], resolved: true };
+    } else if (nextErrorHistory.length > 0 && nextErrorHistory[0] && !nextErrorHistory[0].resolved) {
+      const head = nextErrorHistory[0];
+      nextErrorHistory[0] = { ...head, resolved: true };
     }
 
     const nextMemory: CodeStudioWorkspaceMemory = {
@@ -829,10 +830,10 @@ export class CodeStudioService {
     }
 
     // Validate model access against tier policy
-    const primaryModelCode =
-      input.preferredModelCode && policy.allowedModelCodes.includes(input.preferredModelCode)
+    const primaryModelCode: string =
+      (input.preferredModelCode && policy.allowedModelCodes.includes(input.preferredModelCode)
         ? input.preferredModelCode
-        : policy.allowedModelCodes[0];
+        : policy.allowedModelCodes[0]) ?? 'tavana-fast-lite';
 
     if (input.preferredModelCode && !policy.allowedModelCodes.includes(input.preferredModelCode)) {
       throw new AppError(
@@ -918,7 +919,7 @@ export class CodeStudioService {
       .join('\n\n');
 
     const requestId = crypto.randomUUID();
-    let activeModelCode = primaryModelCode;
+    let activeModelCode: string = primaryModelCode;
     let activeProvider = primaryResolved.adapter;
     let activeUpstreamModel = primaryResolved.upstreamModelId;
     let fallbackUsed = false;
@@ -1096,13 +1097,14 @@ export class CodeStudioService {
     });
 
     // Update persistent workspace memory with diagnosed root cause & optional architectural decision
+    const firstErr = ws.memoryJson.errorHistory[0];
     const nextMemory: CodeStudioWorkspaceMemory = {
       ...ws.memoryJson,
       errorHistory:
-        ws.memoryJson.errorHistory.length > 0 && !ws.memoryJson.errorHistory[0].resolved
+        firstErr && !firstErr.resolved
           ? [
               {
-                ...ws.memoryJson.errorHistory[0],
+                ...firstErr,
                 rootCause: parsed.rootCause.slice(0, 260),
                 attemptedFix:
                   proposedEdits.length > 0

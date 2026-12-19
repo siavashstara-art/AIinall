@@ -1,10 +1,15 @@
 import crypto from 'node:crypto';
 import { AppError } from '../configuration/errors.js';
 import {
+  ADMIN_ROLE_DESCRIPTIONS,
   DEFAULT_CODE_STUDIO_TIER_POLICIES,
+  DEFAULT_MARKETING_TIER_POLICIES,
   DEFAULT_MEDIA_TIER_POLICIES,
   DEFAULT_MODEL_SEEDS,
   DEFAULT_ROLE_PERMISSIONS,
+  DEFAULT_ROUTING_POLICY,
+  DEFAULT_SUBSCRIPTION_PLAN_CONFIGS,
+  DEFAULT_SYSTEM_CONFIGS,
   DEFAULT_VOICE_MODEL_SEEDS,
   DEFAULT_VOICE_TIER_POLICIES,
 } from './seeds.js';
@@ -22,6 +27,9 @@ import type {
   LedgerEntryEntity,
   LedgerTransactionEntity,
   LedgerTransactionWithEntries,
+  MarketingAssetEntity,
+  MarketingCampaignEntity,
+  MarketingTierPolicyEntity,
   MediaGenerationRecordEntity,
   MediaGenerationType,
   MediaTierPolicyEntity,
@@ -29,15 +37,20 @@ import type {
   PermissionEntity,
   PricingVersionEntity,
   ProviderEntity,
+  ProviderModelEntity,
   RequestRecordEntity,
   RoleEntity,
+  RoutingPolicyEntity,
   SessionEntity,
   StorageTx,
   SubscriptionEntitlementSnapshotEntity,
+  SubscriptionPlanConfigEntity,
   SubscriptionTierCode,
+  SystemConfigEntity,
   UsageRecordEntity,
   UserEntity,
   UserSubscriptionEntity,
+  UserWatermarkPreferenceEntity,
   VoiceModelConfigEntity,
   VoiceTierPolicyEntity,
   VoiceUsageRecordEntity,
@@ -73,6 +86,14 @@ interface MemorySnapshot {
   codeStudioTierPolicies: Map<SubscriptionTierCode, CodeStudioTierPolicyEntity>;
   codeStudioWorkspaces: Map<string, CodeStudioWorkspaceEntity>;
   codeStudioRuns: CodeStudioRunRecordEntity[];
+  marketingTierPolicies: Map<SubscriptionTierCode, MarketingTierPolicyEntity>;
+  userWatermarkPreferences: Map<string, UserWatermarkPreferenceEntity>;
+  marketingCampaigns: Map<string, MarketingCampaignEntity>;
+  marketingAssets: Map<string, MarketingAssetEntity>;
+  providerModels: Map<string, ProviderModelEntity>;
+  subscriptionPlanConfigs: Map<SubscriptionTierCode, SubscriptionPlanConfigEntity>;
+  routingPolicies: Map<string, RoutingPolicyEntity>;
+  systemConfigs: Map<string, SystemConfigEntity>;
 }
 
 function cloneSnapshot(src: MemorySnapshot): MemorySnapshot {
@@ -123,6 +144,51 @@ function cloneSnapshot(src: MemorySnapshot): MemorySnapshot {
       ]),
     ),
     codeStudioRuns: src.codeStudioRuns.map((r) => ({ ...r })),
+    marketingTierPolicies: new Map(
+      [...src.marketingTierPolicies.entries()].map(([k, v]) => [k, { ...v }]),
+    ),
+    userWatermarkPreferences: new Map(
+      [...src.userWatermarkPreferences.entries()].map(([k, v]) => [k, { ...v }]),
+    ),
+    marketingCampaigns: new Map(
+      [...src.marketingCampaigns.entries()].map(([k, v]) => [
+        k,
+        {
+          ...v,
+          conversationMessagesJson: structuredClone(v.conversationMessagesJson),
+          scenariosJson: structuredClone(v.scenariosJson),
+        },
+      ]),
+    ),
+    marketingAssets: new Map(
+      [...src.marketingAssets.entries()].map(([k, v]) => [
+        k,
+        { ...v, hashtags: [...v.hashtags] },
+      ]),
+    ),
+    providerModels: new Map([...src.providerModels.entries()].map(([k, v]) => [k, { ...v }])),
+    subscriptionPlanConfigs: new Map(
+      [...src.subscriptionPlanConfigs.entries()].map(([k, v]) => [
+        k,
+        { ...v, allowedModelCodes: [...v.allowedModelCodes], features: [...v.features] },
+      ]),
+    ),
+    routingPolicies: new Map(
+      [...src.routingPolicies.entries()].map(([k, v]) => [
+        k,
+        {
+          ...v,
+          fallbackModelCodes: [...v.fallbackModelCodes],
+          providerPriority: [...v.providerPriority],
+        },
+      ]),
+    ),
+    systemConfigs: new Map(
+      [...src.systemConfigs.entries()].map(([k, v]) => [
+        k,
+        { ...v, valueJson: structuredClone(v.valueJson) },
+      ]),
+    ),
   };
 }
 
@@ -166,6 +232,14 @@ export class InMemoryTransactionalStore implements DataStore {
       codeStudioTierPolicies: new Map(),
       codeStudioWorkspaces: new Map(),
       codeStudioRuns: [],
+      marketingTierPolicies: new Map(),
+      userWatermarkPreferences: new Map(),
+      marketingCampaigns: new Map(),
+      marketingAssets: new Map(),
+      providerModels: new Map(),
+      subscriptionPlanConfigs: new Map(),
+      routingPolicies: new Map(),
+      systemConfigs: new Map(),
     };
   }
 
@@ -199,7 +273,7 @@ export class InMemoryTransactionalStore implements DataStore {
             id: crypto.randomUUID(),
             code: roleCode,
             name: roleCode,
-            description: `${roleCode} role`,
+            description: ADMIN_ROLE_DESCRIPTIONS[roleCode] ?? `${roleCode} role`,
             createdAt: now,
           };
           (tx as unknown as { __snap: MemorySnapshot }).__snap.roles.set(role.id, role);
@@ -272,6 +346,14 @@ export class InMemoryTransactionalStore implements DataStore {
             supportsVision: seed.supportsVision,
             supportsStreaming: seed.supportsStreaming,
             isActive: true,
+            hubCategory: seed.hubCategory,
+            providerName: seed.providerName,
+            connectionStatus: seed.connectionStatus,
+            capabilities: seed.capabilities ? [...seed.capabilities] : undefined,
+            limitations: seed.limitations ? [...seed.limitations] : undefined,
+            pointsCost: seed.pointsCost,
+            termsOfUse: seed.termsOfUse,
+            directTestSupported: seed.directTestSupported,
             createdAt: now,
             updatedAt: now,
           });
@@ -375,6 +457,94 @@ export class InMemoryTransactionalStore implements DataStore {
           });
         }
       }
+
+      for (const mtp of DEFAULT_MARKETING_TIER_POLICIES) {
+        if (!snap.marketingTierPolicies.has(mtp.tierCode)) {
+          snap.marketingTierPolicies.set(mtp.tierCode, {
+            id: crypto.randomUUID(),
+            tierCode: mtp.tierCode,
+            displayName: mtp.displayName,
+            includedCampaigns: mtp.includedCampaigns,
+            includedReels: mtp.includedReels,
+            includedStories: mtp.includedStories,
+            includedImages: mtp.includedImages,
+            includedVideoAds: mtp.includedVideoAds,
+            includedVideoMinutes: mtp.includedVideoMinutes,
+            maxSingleVideoDurationSec: mtp.maxSingleVideoDurationSec,
+            includedVoiceoverOps: mtp.includedVoiceoverOps,
+            allowPaidOverage: mtp.allowPaidOverage,
+            pointsPerImage: mtp.pointsPerImage,
+            pointsPerStory: mtp.pointsPerStory,
+            pointsPerReel: mtp.pointsPerReel,
+            pointsPerVideoMinute: mtp.pointsPerVideoMinute,
+            pricePerPointMinor: mtp.pricePerPointMinor,
+            currency: 'IRR_TOMAN',
+            watermarkRemovalAllowed: mtp.watermarkRemovalAllowed,
+            updatedByUserId: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
+      for (const plan of DEFAULT_SUBSCRIPTION_PLAN_CONFIGS) {
+        if (!snap.subscriptionPlanConfigs.has(plan.tierCode)) {
+          snap.subscriptionPlanConfigs.set(plan.tierCode, {
+            id: crypto.randomUUID(),
+            tierCode: plan.tierCode,
+            displayName: plan.displayName,
+            description: plan.description,
+            priceIrrMinor: plan.priceIrrMinor,
+            priceUsdCents: plan.priceUsdCents,
+            durationDays: plan.durationDays,
+            chatDailyLimit: plan.chatDailyLimit,
+            apiRpmLimit: plan.apiRpmLimit,
+            marketingEnabled: plan.marketingEnabled,
+            codeStudioEnabled: plan.codeStudioEnabled,
+            allowedModelCodes: [...plan.allowedModelCodes],
+            features: [...plan.features],
+            effectiveFrom: now,
+            isActive: plan.isActive,
+            updatedByUserId: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
+      if (!snap.routingPolicies.has(DEFAULT_ROUTING_POLICY.code)) {
+        snap.routingPolicies.set(DEFAULT_ROUTING_POLICY.code, {
+          id: crypto.randomUUID(),
+          code: DEFAULT_ROUTING_POLICY.code,
+          strategy: DEFAULT_ROUTING_POLICY.strategy,
+          primaryModelCode: DEFAULT_ROUTING_POLICY.primaryModelCode,
+          fallbackModelCodes: [...DEFAULT_ROUTING_POLICY.fallbackModelCodes],
+          providerPriority: [...DEFAULT_ROUTING_POLICY.providerPriority],
+          timeoutMs: DEFAULT_ROUTING_POLICY.timeoutMs,
+          maxRetries: DEFAULT_ROUTING_POLICY.maxRetries,
+          circuitBreakerThreshold: DEFAULT_ROUTING_POLICY.circuitBreakerThreshold,
+          allowCrossProviderFallback: DEFAULT_ROUTING_POLICY.allowCrossProviderFallback,
+          updatedByUserId: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      for (const cfg of DEFAULT_SYSTEM_CONFIGS) {
+        if (!snap.systemConfigs.has(cfg.key)) {
+          snap.systemConfigs.set(cfg.key, {
+            id: crypto.randomUUID(),
+            key: cfg.key,
+            category: cfg.category,
+            valueJson: structuredClone(cfg.valueJson),
+            description: cfg.description,
+            isSensitive: cfg.isSensitive,
+            updatedByUserId: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
     });
   }
 
@@ -439,6 +609,18 @@ export class InMemoryTransactionalStore implements DataStore {
         set.add(role.id);
         snap.userRoles.set(userId, set);
       },
+      async replaceUserRoles(userId, roleCodes) {
+        if (!snap.users.has(userId)) throw new AppError(404, 'NOT_FOUND', 'User not found.');
+        const uniqueCodes = [...new Set(roleCodes)];
+        const resolvedRoleIds = new Set<string>();
+        for (const code of uniqueCodes) {
+          const role = [...snap.roles.values()].find((r) => r.code === code);
+          if (!role) throw new AppError(404, 'NOT_FOUND', `Role ${code} not found.`);
+          resolvedRoleIds.add(role.id);
+        }
+        snap.userRoles.set(userId, resolvedRoleIds);
+        return uniqueCodes;
+      },
       async getUserRoleCodes(userId) {
         const roleIds = snap.userRoles.get(userId) ?? new Set<string>();
         return [...roleIds]
@@ -456,6 +638,16 @@ export class InMemoryTransactionalStore implements DataStore {
           }
         }
         return [...codes];
+      },
+      async listRolesWithPermissions() {
+        return [...snap.roles.values()].map((role) => {
+          const permIds = snap.rolePermissions.get(role.id) ?? new Set<string>();
+          const permissionCodes = [...permIds]
+            .map((pid) => snap.permissions.get(pid)?.code)
+            .filter((c): c is string => Boolean(c))
+            .sort();
+          return { role: { ...role }, permissionCodes };
+        });
       },
 
       async createSession(input) {
@@ -479,6 +671,16 @@ export class InMemoryTransactionalStore implements DataStore {
           snap.sessions.set(id, { ...s, revokedAt });
         }
       },
+      async revokeAllUserSessions(userId, revokedAt) {
+        let count = 0;
+        for (const [id, s] of snap.sessions.entries()) {
+          if (s.userId === userId && s.revokedAt === null) {
+            snap.sessions.set(id, { ...s, revokedAt });
+            count += 1;
+          }
+        }
+        return count;
+      },
 
       async createApiKey(input) {
         if (input.spendCapMinor < 0n || input.spentMinor < 0n || input.rateLimitRpm <= 0) {
@@ -501,6 +703,11 @@ export class InMemoryTransactionalStore implements DataStore {
         return [...snap.apiKeys.values()]
           .filter((k) => k.userId === userId)
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      },
+      async listAllApiKeys() {
+        return [...snap.apiKeys.values()].sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+        );
       },
       async findApiKeyById(id) {
         return snap.apiKeys.get(id) ?? null;
@@ -529,6 +736,15 @@ export class InMemoryTransactionalStore implements DataStore {
           return { model: { ...model }, activePricing: activePricing ? { ...activePricing } : null };
         });
       },
+      async listAllModels() {
+        return [...snap.models.values()].map((model) => {
+          const activePricing =
+            [...snap.pricingVersions.values()]
+              .filter((p) => p.modelId === model.id && p.isActive)
+              .sort((a, b) => b.version - a.version)[0] ?? null;
+          return { model: { ...model }, activePricing: activePricing ? { ...activePricing } : null };
+        });
+      },
       async findModelByCode(code) {
         return [...snap.models.values()].find((m) => m.code === code) ?? null;
       },
@@ -542,8 +758,180 @@ export class InMemoryTransactionalStore implements DataStore {
             .sort((a, b) => b.version - a.version)[0] ?? null
         );
       },
+      async createModelWithPricing(input) {
+        const code = input.code.trim();
+        if ([...snap.models.values()].some((m) => m.code === code)) {
+          throw new AppError(409, 'CONFLICT', `Model code "${code}" already exists.`);
+        }
+        const now = new Date();
+        const model: ModelEntity = {
+          id: crypto.randomUUID(),
+          code,
+          displayName: input.displayName.trim(),
+          routingProfile: input.routingProfile,
+          contextWindow: input.contextWindow,
+          supportsVision: input.supportsVision,
+          supportsStreaming: input.supportsStreaming,
+          isActive: input.isActive,
+          hubCategory: input.hubCategory ?? 'CHAT_REASONING',
+          providerName: input.providerName,
+          connectionStatus: input.connectionStatus ?? 'IN_SETUP',
+          capabilities: input.capabilities ? [...input.capabilities] : [],
+          limitations: input.limitations ? [...input.limitations] : [],
+          pointsCost: input.pointsCost ?? 1,
+          termsOfUse: input.termsOfUse,
+          directTestSupported: input.directTestSupported ?? false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        snap.models.set(model.id, model);
+        const pricing: PricingVersionEntity = {
+          id: crypto.randomUUID(),
+          modelId: model.id,
+          version: 1,
+          currency: 'IRR_TOMAN',
+          inputPricePer1MMinor: input.pricing.inputPricePer1MMinor,
+          outputPricePer1MMinor: input.pricing.outputPricePer1MMinor,
+          overheadPerReqMinor: input.pricing.overheadPerReqMinor,
+          effectiveFrom: now,
+          effectiveTo: null,
+          isActive: true,
+          createdAt: now,
+        };
+        snap.pricingVersions.set(pricing.id, pricing);
+        return { model: { ...model }, activePricing: { ...pricing } };
+      },
+      async updateModel(id, patch) {
+        const existing = snap.models.get(id);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Model not found.');
+        const updated: ModelEntity = {
+          ...existing,
+          ...patch,
+          capabilities: patch.capabilities ? [...patch.capabilities] : existing.capabilities,
+          limitations: patch.limitations ? [...patch.limitations] : existing.limitations,
+          updatedAt: new Date(),
+        };
+        snap.models.set(id, updated);
+        return { ...updated };
+      },
+      async upsertModelPricing(modelId, pricing) {
+        if (!snap.models.has(modelId)) throw new AppError(404, 'NOT_FOUND', 'Model not found.');
+        const now = new Date();
+        const existingVersions = [...snap.pricingVersions.values()].filter(
+          (p) => p.modelId === modelId,
+        );
+        let maxVersion = 0;
+        for (const p of existingVersions) {
+          if (p.version > maxVersion) maxVersion = p.version;
+          if (p.isActive) {
+            snap.pricingVersions.set(p.id, { ...p, isActive: false, effectiveTo: now });
+          }
+        }
+        const next: PricingVersionEntity = {
+          id: crypto.randomUUID(),
+          modelId,
+          version: maxVersion + 1,
+          currency: 'IRR_TOMAN',
+          inputPricePer1MMinor: pricing.inputPricePer1MMinor,
+          outputPricePer1MMinor: pricing.outputPricePer1MMinor,
+          overheadPerReqMinor: pricing.overheadPerReqMinor,
+          effectiveFrom: now,
+          effectiveTo: null,
+          isActive: true,
+          createdAt: now,
+        };
+        snap.pricingVersions.set(next.id, next);
+        return { ...next };
+      },
       async listProviders() {
         return [...snap.providers.values()].map((p) => ({ ...p }));
+      },
+      async findProviderById(id) {
+        const p = snap.providers.get(id);
+        return p ? { ...p } : null;
+      },
+      async findProviderByCode(code) {
+        const p = [...snap.providers.values()].find((item) => item.code === code);
+        return p ? { ...p } : null;
+      },
+      async upsertProvider(input) {
+        const now = new Date();
+        const existing = [...snap.providers.values()].find((p) => p.code === input.code);
+        if (existing) {
+          const updated: ProviderEntity = {
+            ...existing,
+            displayName: input.displayName,
+            baseUrl: input.baseUrl,
+            isEnabled: input.isEnabled,
+            healthStatus: input.healthStatus,
+            updatedAt: now,
+          };
+          snap.providers.set(existing.id, updated);
+          return { ...updated };
+        }
+        const created: ProviderEntity = {
+          id: crypto.randomUUID(),
+          code: input.code,
+          displayName: input.displayName,
+          baseUrl: input.baseUrl,
+          isEnabled: input.isEnabled,
+          healthStatus: input.healthStatus,
+          lastHealthCheckAt: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        snap.providers.set(created.id, created);
+        return { ...created };
+      },
+      async updateProvider(id, patch) {
+        const existing = snap.providers.get(id);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Provider not found.');
+        const updated: ProviderEntity = { ...existing, ...patch, updatedAt: new Date() };
+        snap.providers.set(id, updated);
+        return { ...updated };
+      },
+      async listProviderModels(providerId) {
+        return [...snap.providerModels.values()]
+          .filter((pm) => !providerId || pm.providerId === providerId)
+          .sort((a, b) => a.priority - b.priority)
+          .map((pm) => ({ ...pm }));
+      },
+      async upsertProviderModel(input) {
+        if (!snap.providers.has(input.providerId)) {
+          throw new AppError(404, 'NOT_FOUND', 'Provider not found.');
+        }
+        if (!snap.models.has(input.modelId)) {
+          throw new AppError(404, 'NOT_FOUND', 'Model not found.');
+        }
+        const now = new Date();
+        const existing = [...snap.providerModels.values()].find(
+          (pm) => pm.providerId === input.providerId && pm.modelId === input.modelId,
+        );
+        if (existing) {
+          const updated: ProviderModelEntity = {
+            ...existing,
+            upstreamModelId: input.upstreamModelId,
+            priority: input.priority,
+            isEnabled: input.isEnabled,
+            updatedAt: now,
+          };
+          snap.providerModels.set(existing.id, updated);
+          return { ...updated };
+        }
+        const created: ProviderModelEntity = {
+          id: crypto.randomUUID(),
+          providerId: input.providerId,
+          modelId: input.modelId,
+          upstreamModelId: input.upstreamModelId,
+          priority: input.priority,
+          isEnabled: input.isEnabled,
+          p50LatencyMs: null,
+          p95LatencyMs: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        snap.providerModels.set(created.id, created);
+        return { ...created };
       },
 
       async createWalletWithAccounts(userId, currency) {
@@ -1164,6 +1552,354 @@ export class InMemoryTransactionalStore implements DataStore {
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
         return (limit ? list.slice(0, limit) : list).map((r) => ({ ...r }));
       },
+
+      // Marketing Agent Policies, Watermarks, Campaigns & Assets
+      async listMarketingTierPolicies() {
+        const order: SubscriptionTierCode[] = ['FREE', 'BASIC_GO', 'PLUS', 'PRO'];
+        return order
+          .map((code) => snap.marketingTierPolicies.get(code))
+          .filter((p): p is MarketingTierPolicyEntity => Boolean(p))
+          .map((p) => ({ ...p }));
+      },
+      async findMarketingTierPolicy(tierCode) {
+        const p = snap.marketingTierPolicies.get(tierCode);
+        return p ? { ...p } : null;
+      },
+      async updateMarketingTierPolicy(tierCode, patch) {
+        const existing = snap.marketingTierPolicies.get(tierCode);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Marketing tier policy not found.');
+        const updated: MarketingTierPolicyEntity = {
+          ...existing,
+          ...patch,
+          updatedAt: new Date(),
+        };
+        snap.marketingTierPolicies.set(tierCode, updated);
+        return { ...updated };
+      },
+      async findUserWatermarkPreference(userId) {
+        const pref = snap.userWatermarkPreferences.get(userId);
+        if (pref) return { ...pref };
+        const defaultPref: UserWatermarkPreferenceEntity = {
+          id: crypto.randomUUID(),
+          userId,
+          enabled: true,
+          text: 'AIinALL',
+          placement: 'BOTTOM_RIGHT',
+          style: 'COMBINED',
+          opacityPercent: 80,
+          scalePercent: 15,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        snap.userWatermarkPreferences.set(userId, defaultPref);
+        return { ...defaultPref };
+      },
+      async upsertUserWatermarkPreference(userId, patch) {
+        const existing = snap.userWatermarkPreferences.get(userId);
+        const now = new Date();
+        const updated: UserWatermarkPreferenceEntity = {
+          id: existing ? existing.id : crypto.randomUUID(),
+          userId,
+          enabled: patch.enabled !== undefined ? patch.enabled : existing ? existing.enabled : true,
+          text: patch.text !== undefined ? patch.text : existing ? existing.text : 'AIinALL',
+          placement: patch.placement !== undefined ? patch.placement : existing ? existing.placement : 'BOTTOM_RIGHT',
+          style: patch.style !== undefined ? patch.style : existing ? existing.style : 'COMBINED',
+          opacityPercent: patch.opacityPercent !== undefined ? patch.opacityPercent : existing ? existing.opacityPercent : 80,
+          scalePercent: patch.scalePercent !== undefined ? patch.scalePercent : existing ? existing.scalePercent : 15,
+          createdAt: existing ? existing.createdAt : now,
+          updatedAt: now,
+        };
+        snap.userWatermarkPreferences.set(userId, updated);
+        return { ...updated };
+      },
+      async createMarketingCampaign(input) {
+        const now = new Date();
+        const camp: MarketingCampaignEntity = {
+          ...input,
+          conversationMessagesJson: structuredClone(input.conversationMessagesJson),
+          scenariosJson: structuredClone(input.scenariosJson),
+          id: crypto.randomUUID(),
+          createdAt: now,
+          updatedAt: now,
+        };
+        snap.marketingCampaigns.set(camp.id, camp);
+        return {
+          ...camp,
+          conversationMessagesJson: structuredClone(camp.conversationMessagesJson),
+          scenariosJson: structuredClone(camp.scenariosJson),
+        };
+      },
+      async findMarketingCampaignById(id) {
+        const camp = snap.marketingCampaigns.get(id);
+        return camp
+          ? {
+              ...camp,
+              conversationMessagesJson: structuredClone(camp.conversationMessagesJson),
+              scenariosJson: structuredClone(camp.scenariosJson),
+            }
+          : null;
+      },
+      async listMarketingCampaignsByUser(userId, limit) {
+        const list = [...snap.marketingCampaigns.values()]
+          .filter((c) => c.userId === userId)
+          .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+        return (limit ? list.slice(0, limit) : list).map((c) => ({
+          ...c,
+          conversationMessagesJson: structuredClone(c.conversationMessagesJson),
+          scenariosJson: structuredClone(c.scenariosJson),
+        }));
+      },
+      async updateMarketingCampaign(id, patch) {
+        const existing = snap.marketingCampaigns.get(id);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Marketing campaign not found.');
+        const updated: MarketingCampaignEntity = {
+          ...existing,
+          ...patch,
+          conversationMessagesJson: patch.conversationMessagesJson
+            ? structuredClone(patch.conversationMessagesJson)
+            : structuredClone(existing.conversationMessagesJson),
+          scenariosJson: patch.scenariosJson
+            ? structuredClone(patch.scenariosJson)
+            : structuredClone(existing.scenariosJson),
+          updatedAt: new Date(),
+        };
+        snap.marketingCampaigns.set(id, updated);
+        return {
+          ...updated,
+          conversationMessagesJson: structuredClone(updated.conversationMessagesJson),
+          scenariosJson: structuredClone(updated.scenariosJson),
+        };
+      },
+      async deleteMarketingCampaign(id) {
+        snap.marketingCampaigns.delete(id);
+        for (const [assetId, asset] of snap.marketingAssets.entries()) {
+          if (asset.campaignId === id) {
+            snap.marketingAssets.delete(assetId);
+          }
+        }
+      },
+      async createMarketingAsset(input) {
+        const now = new Date();
+        const asset: MarketingAssetEntity = {
+          ...input,
+          hashtags: [...input.hashtags],
+          id: crypto.randomUUID(),
+          createdAt: now,
+          updatedAt: now,
+        };
+        snap.marketingAssets.set(asset.id, asset);
+        return { ...asset, hashtags: [...asset.hashtags] };
+      },
+      async findMarketingAssetById(id) {
+        const asset = snap.marketingAssets.get(id);
+        return asset ? { ...asset, hashtags: [...asset.hashtags] } : null;
+      },
+      async listMarketingAssetsByCampaign(campaignId) {
+        return [...snap.marketingAssets.values()]
+          .filter((a) => a.campaignId === campaignId)
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+          .map((a) => ({ ...a, hashtags: [...a.hashtags] }));
+      },
+      async listMarketingAssetsByUser(userId, limit) {
+        const list = [...snap.marketingAssets.values()]
+          .filter((a) => a.userId === userId)
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        return (limit ? list.slice(0, limit) : list).map((a) => ({ ...a, hashtags: [...a.hashtags] }));
+      },
+      async updateMarketingAsset(id, patch) {
+        const existing = snap.marketingAssets.get(id);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Marketing asset not found.');
+        const updated: MarketingAssetEntity = {
+          ...existing,
+          ...patch,
+          hashtags: patch.hashtags ? [...patch.hashtags] : [...existing.hashtags],
+          updatedAt: new Date(),
+        };
+        snap.marketingAssets.set(id, updated);
+        return { ...updated, hashtags: [...updated.hashtags] };
+      },
+
+      async listAllRequests(limit) {
+        const list = [...snap.requestRecords.values()].sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+        );
+        return (limit ? list.slice(0, limit) : list).map((r) => ({ ...r }));
+      },
+      async listAllUsageRecords(limit) {
+        const list = [...snap.usageRecords.values()].sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+        );
+        return (limit ? list.slice(0, limit) : list).map((u) => ({ ...u }));
+      },
+      async listAllUserSubscriptions() {
+        return [...snap.userSubscriptions.values()].map((s) => ({ ...s }));
+      },
+      async listAllVoiceUsageRecords(limit) {
+        const list = [...snap.voiceUsageRecords.values()].sort(
+          (a, b) => b.startedAt.getTime() - a.startedAt.getTime(),
+        );
+        return (limit ? list.slice(0, limit) : list).map((v) => ({ ...v }));
+      },
+      async listAllMediaGenerations(limit) {
+        const list = [...snap.mediaGenerations.values()].sort(
+          (a, b) => b.startedAt.getTime() - a.startedAt.getTime(),
+        );
+        return (limit ? list.slice(0, limit) : list).map((m) => ({ ...m }));
+      },
+      async listAllMarketingCampaigns(limit) {
+        const list = [...snap.marketingCampaigns.values()].sort(
+          (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime(),
+        );
+        return (limit ? list.slice(0, limit) : list).map((c) => ({
+          ...c,
+          conversationMessagesJson: structuredClone(c.conversationMessagesJson),
+          scenariosJson: structuredClone(c.scenariosJson),
+        }));
+      },
+      async listAllMarketingAssets(limit) {
+        const list = [...snap.marketingAssets.values()].sort(
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+        );
+        return (limit ? list.slice(0, limit) : list).map((a) => ({
+          ...a,
+          hashtags: [...a.hashtags],
+        }));
+      },
+
+      async listSubscriptionPlanConfigs() {
+        const order: SubscriptionTierCode[] = ['FREE', 'BASIC_GO', 'PLUS', 'PRO'];
+        return order
+          .map((code) => snap.subscriptionPlanConfigs.get(code))
+          .filter((p): p is SubscriptionPlanConfigEntity => Boolean(p))
+          .map((p) => ({
+            ...p,
+            allowedModelCodes: [...p.allowedModelCodes],
+            features: [...p.features],
+          }));
+      },
+      async findSubscriptionPlanConfig(tierCode) {
+        const p = snap.subscriptionPlanConfigs.get(tierCode);
+        return p
+          ? { ...p, allowedModelCodes: [...p.allowedModelCodes], features: [...p.features] }
+          : null;
+      },
+      async updateSubscriptionPlanConfig(tierCode, patch) {
+        const existing = snap.subscriptionPlanConfigs.get(tierCode);
+        if (!existing) {
+          throw new AppError(404, 'NOT_FOUND', `Subscription plan ${tierCode} not found.`);
+        }
+        const next: SubscriptionPlanConfigEntity = {
+          ...existing,
+          ...patch,
+          allowedModelCodes: patch.allowedModelCodes
+            ? [...patch.allowedModelCodes]
+            : [...existing.allowedModelCodes],
+          features: patch.features ? [...patch.features] : [...existing.features],
+          updatedAt: new Date(),
+        };
+        if (
+          next.priceIrrMinor < 0n ||
+          next.priceUsdCents < 0 ||
+          next.durationDays <= 0 ||
+          next.chatDailyLimit < 0 ||
+          next.apiRpmLimit <= 0
+        ) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Invalid subscription plan numeric bounds.');
+        }
+        snap.subscriptionPlanConfigs.set(tierCode, next);
+        return {
+          ...next,
+          allowedModelCodes: [...next.allowedModelCodes],
+          features: [...next.features],
+        };
+      },
+
+      async findRoutingPolicy(code) {
+        const p = snap.routingPolicies.get(code);
+        return p
+          ? {
+              ...p,
+              fallbackModelCodes: [...p.fallbackModelCodes],
+              providerPriority: [...p.providerPriority],
+            }
+          : null;
+      },
+      async upsertRoutingPolicy(input) {
+        const now = new Date();
+        const existing = snap.routingPolicies.get(input.code);
+        const next: RoutingPolicyEntity = existing
+          ? {
+              ...existing,
+              strategy: input.strategy,
+              primaryModelCode: input.primaryModelCode,
+              fallbackModelCodes: [...input.fallbackModelCodes],
+              providerPriority: [...input.providerPriority],
+              timeoutMs: input.timeoutMs,
+              maxRetries: input.maxRetries,
+              circuitBreakerThreshold: input.circuitBreakerThreshold,
+              allowCrossProviderFallback: input.allowCrossProviderFallback,
+              updatedByUserId: input.updatedByUserId,
+              updatedAt: now,
+            }
+          : {
+              id: crypto.randomUUID(),
+              code: input.code,
+              strategy: input.strategy,
+              primaryModelCode: input.primaryModelCode,
+              fallbackModelCodes: [...input.fallbackModelCodes],
+              providerPriority: [...input.providerPriority],
+              timeoutMs: input.timeoutMs,
+              maxRetries: input.maxRetries,
+              circuitBreakerThreshold: input.circuitBreakerThreshold,
+              allowCrossProviderFallback: input.allowCrossProviderFallback,
+              updatedByUserId: input.updatedByUserId,
+              createdAt: now,
+              updatedAt: now,
+            };
+        snap.routingPolicies.set(input.code, next);
+        return {
+          ...next,
+          fallbackModelCodes: [...next.fallbackModelCodes],
+          providerPriority: [...next.providerPriority],
+        };
+      },
+
+      async listSystemConfigs() {
+        return [...snap.systemConfigs.values()]
+          .sort((a, b) => a.key.localeCompare(b.key))
+          .map((c) => ({ ...c, valueJson: structuredClone(c.valueJson) }));
+      },
+      async findSystemConfig(key) {
+        const c = snap.systemConfigs.get(key);
+        return c ? { ...c, valueJson: structuredClone(c.valueJson) } : null;
+      },
+      async upsertSystemConfig(input) {
+        const now = new Date();
+        const existing = snap.systemConfigs.get(input.key);
+        const next: SystemConfigEntity = existing
+          ? {
+              ...existing,
+              category: input.category,
+              valueJson: structuredClone(input.valueJson),
+              description: input.description,
+              isSensitive: input.isSensitive,
+              updatedByUserId: input.updatedByUserId,
+              updatedAt: now,
+            }
+          : {
+              id: crypto.randomUUID(),
+              key: input.key,
+              category: input.category,
+              valueJson: structuredClone(input.valueJson),
+              description: input.description,
+              isSensitive: input.isSensitive,
+              updatedByUserId: input.updatedByUserId,
+              createdAt: now,
+              updatedAt: now,
+            };
+        snap.systemConfigs.set(input.key, next);
+        return { ...next, valueJson: structuredClone(next.valueJson) };
+      },
     };
   }
 
@@ -1180,17 +1916,23 @@ export class InMemoryTransactionalStore implements DataStore {
   public createUser(input: Omit<UserEntity, 'id' | 'createdAt' | 'updatedAt'>) {
     return this.runTransaction((tx) => tx.createUser(input));
   }
-  public updateUser(id: string, patch: Partial<Pick<UserEntity, 'displayName' | 'locale' | 'isActive'>>) {
+  public updateUser(id: string, patch: Parameters<StorageTx['updateUser']>[1]) {
     return this.runTransaction((tx) => tx.updateUser(id, patch));
   }
   public assignRoleToUser(userId: string, roleCode: string) {
     return this.runTransaction((tx) => tx.assignRoleToUser(userId, roleCode));
+  }
+  public replaceUserRoles(userId: string, roleCodes: string[]) {
+    return this.runTransaction((tx) => tx.replaceUserRoles(userId, roleCodes));
   }
   public getUserRoleCodes(userId: string) {
     return this.buildTxView(this.state).getUserRoleCodes(userId);
   }
   public getUserPermissionCodes(userId: string) {
     return this.buildTxView(this.state).getUserPermissionCodes(userId);
+  }
+  public listRolesWithPermissions() {
+    return this.buildTxView(this.state).listRolesWithPermissions();
   }
   public createSession(input: Omit<SessionEntity, 'id' | 'createdAt'>) {
     return this.runTransaction((tx) => tx.createSession(input));
@@ -1201,11 +1943,17 @@ export class InMemoryTransactionalStore implements DataStore {
   public revokeSession(id: string, revokedAt: Date) {
     return this.runTransaction((tx) => tx.revokeSession(id, revokedAt));
   }
+  public revokeAllUserSessions(userId: string, revokedAt: Date) {
+    return this.runTransaction((tx) => tx.revokeAllUserSessions(userId, revokedAt));
+  }
   public createApiKey(input: Omit<ApiKeyEntity, 'id' | 'createdAt' | 'updatedAt'>) {
     return this.runTransaction((tx) => tx.createApiKey(input));
   }
   public listApiKeysByUser(userId: string) {
     return this.buildTxView(this.state).listApiKeysByUser(userId);
+  }
+  public listAllApiKeys() {
+    return this.buildTxView(this.state).listAllApiKeys();
   }
   public findApiKeyById(id: string) {
     return this.buildTxView(this.state).findApiKeyById(id);
@@ -1219,6 +1967,9 @@ export class InMemoryTransactionalStore implements DataStore {
   public listActiveModels() {
     return this.buildTxView(this.state).listActiveModels();
   }
+  public listAllModels() {
+    return this.buildTxView(this.state).listAllModels();
+  }
   public findModelByCode(code: string) {
     return this.buildTxView(this.state).findModelByCode(code);
   }
@@ -1228,8 +1979,35 @@ export class InMemoryTransactionalStore implements DataStore {
   public findActivePricingByModelId(modelId: string) {
     return this.buildTxView(this.state).findActivePricingByModelId(modelId);
   }
+  public createModelWithPricing(input: Parameters<StorageTx['createModelWithPricing']>[0]) {
+    return this.runTransaction((tx) => tx.createModelWithPricing(input));
+  }
+  public updateModel(id: string, patch: Parameters<StorageTx['updateModel']>[1]) {
+    return this.runTransaction((tx) => tx.updateModel(id, patch));
+  }
+  public upsertModelPricing(modelId: string, pricing: Parameters<StorageTx['upsertModelPricing']>[1]) {
+    return this.runTransaction((tx) => tx.upsertModelPricing(modelId, pricing));
+  }
   public listProviders() {
     return this.buildTxView(this.state).listProviders();
+  }
+  public findProviderById(id: string) {
+    return this.buildTxView(this.state).findProviderById(id);
+  }
+  public findProviderByCode(code: string) {
+    return this.buildTxView(this.state).findProviderByCode(code);
+  }
+  public upsertProvider(input: Parameters<StorageTx['upsertProvider']>[0]) {
+    return this.runTransaction((tx) => tx.upsertProvider(input));
+  }
+  public updateProvider(id: string, patch: Parameters<StorageTx['updateProvider']>[1]) {
+    return this.runTransaction((tx) => tx.updateProvider(id, patch));
+  }
+  public listProviderModels(providerId?: string) {
+    return this.buildTxView(this.state).listProviderModels(providerId);
+  }
+  public upsertProviderModel(input: Parameters<StorageTx['upsertProviderModel']>[0]) {
+    return this.runTransaction((tx) => tx.upsertProviderModel(input));
   }
   public createWalletWithAccounts(userId: string, currency: CurrencyUnit) {
     return this.runTransaction((tx) => tx.createWalletWithAccounts(userId, currency));
@@ -1428,5 +2206,114 @@ export class InMemoryTransactionalStore implements DataStore {
   }
   public listCodeStudioRunsByWorkspace(workspaceId: string, limit?: number) {
     return this.buildTxView(this.state).listCodeStudioRunsByWorkspace(workspaceId, limit);
+  }
+
+  // Marketing Agent Delegators
+  public listMarketingTierPolicies() {
+    return this.buildTxView(this.state).listMarketingTierPolicies();
+  }
+  public findMarketingTierPolicy(tierCode: SubscriptionTierCode) {
+    return this.buildTxView(this.state).findMarketingTierPolicy(tierCode);
+  }
+  public updateMarketingTierPolicy(
+    tierCode: SubscriptionTierCode,
+    patch: Parameters<StorageTx['updateMarketingTierPolicy']>[1],
+  ) {
+    return this.runTransaction((tx) => tx.updateMarketingTierPolicy(tierCode, patch));
+  }
+  public findUserWatermarkPreference(userId: string) {
+    return this.buildTxView(this.state).findUserWatermarkPreference(userId);
+  }
+  public upsertUserWatermarkPreference(
+    userId: string,
+    patch: Parameters<StorageTx['upsertUserWatermarkPreference']>[1],
+  ) {
+    return this.runTransaction((tx) => tx.upsertUserWatermarkPreference(userId, patch));
+  }
+  public createMarketingCampaign(input: Parameters<StorageTx['createMarketingCampaign']>[0]) {
+    return this.runTransaction((tx) => tx.createMarketingCampaign(input));
+  }
+  public findMarketingCampaignById(id: string) {
+    return this.buildTxView(this.state).findMarketingCampaignById(id);
+  }
+  public listMarketingCampaignsByUser(userId: string, limit?: number) {
+    return this.buildTxView(this.state).listMarketingCampaignsByUser(userId, limit);
+  }
+  public updateMarketingCampaign(
+    id: string,
+    patch: Parameters<StorageTx['updateMarketingCampaign']>[1],
+  ) {
+    return this.runTransaction((tx) => tx.updateMarketingCampaign(id, patch));
+  }
+  public deleteMarketingCampaign(id: string) {
+    return this.runTransaction((tx) => tx.deleteMarketingCampaign(id));
+  }
+  public createMarketingAsset(input: Parameters<StorageTx['createMarketingAsset']>[0]) {
+    return this.runTransaction((tx) => tx.createMarketingAsset(input));
+  }
+  public findMarketingAssetById(id: string) {
+    return this.buildTxView(this.state).findMarketingAssetById(id);
+  }
+  public listMarketingAssetsByCampaign(campaignId: string) {
+    return this.buildTxView(this.state).listMarketingAssetsByCampaign(campaignId);
+  }
+  public listMarketingAssetsByUser(userId: string, limit?: number) {
+    return this.buildTxView(this.state).listMarketingAssetsByUser(userId, limit);
+  }
+  public updateMarketingAsset(
+    id: string,
+    patch: Parameters<StorageTx['updateMarketingAsset']>[1],
+  ) {
+    return this.runTransaction((tx) => tx.updateMarketingAsset(id, patch));
+  }
+
+  // Admin Control Center Delegators
+  public listAllRequests(limit?: number) {
+    return this.buildTxView(this.state).listAllRequests(limit);
+  }
+  public listAllUsageRecords(limit?: number) {
+    return this.buildTxView(this.state).listAllUsageRecords(limit);
+  }
+  public listAllUserSubscriptions() {
+    return this.buildTxView(this.state).listAllUserSubscriptions();
+  }
+  public listAllVoiceUsageRecords(limit?: number) {
+    return this.buildTxView(this.state).listAllVoiceUsageRecords(limit);
+  }
+  public listAllMediaGenerations(limit?: number) {
+    return this.buildTxView(this.state).listAllMediaGenerations(limit);
+  }
+  public listAllMarketingCampaigns(limit?: number) {
+    return this.buildTxView(this.state).listAllMarketingCampaigns(limit);
+  }
+  public listAllMarketingAssets(limit?: number) {
+    return this.buildTxView(this.state).listAllMarketingAssets(limit);
+  }
+  public listSubscriptionPlanConfigs() {
+    return this.buildTxView(this.state).listSubscriptionPlanConfigs();
+  }
+  public findSubscriptionPlanConfig(tierCode: SubscriptionTierCode) {
+    return this.buildTxView(this.state).findSubscriptionPlanConfig(tierCode);
+  }
+  public updateSubscriptionPlanConfig(
+    tierCode: SubscriptionTierCode,
+    patch: Parameters<StorageTx['updateSubscriptionPlanConfig']>[1],
+  ) {
+    return this.runTransaction((tx) => tx.updateSubscriptionPlanConfig(tierCode, patch));
+  }
+  public findRoutingPolicy(code: string) {
+    return this.buildTxView(this.state).findRoutingPolicy(code);
+  }
+  public upsertRoutingPolicy(input: Parameters<StorageTx['upsertRoutingPolicy']>[0]) {
+    return this.runTransaction((tx) => tx.upsertRoutingPolicy(input));
+  }
+  public listSystemConfigs() {
+    return this.buildTxView(this.state).listSystemConfigs();
+  }
+  public findSystemConfig(key: string) {
+    return this.buildTxView(this.state).findSystemConfig(key);
+  }
+  public upsertSystemConfig(input: Parameters<StorageTx['upsertSystemConfig']>[0]) {
+    return this.runTransaction((tx) => tx.upsertSystemConfig(input));
   }
 }

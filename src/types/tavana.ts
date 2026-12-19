@@ -7,7 +7,8 @@ export type ScreenId =
   | 'wallet'
   | 'code-studio'
   | 'settings'
-  | 'developer';
+  | 'developer'
+  | 'admin';
 
 export type Locale = 'fa' | 'ar' | 'en' | 'es' | 'fr';
 
@@ -649,3 +650,544 @@ export interface CodeStudioGitHubIssueDto {
   updatedAt: string;
   labels: string[];
 }
+
+// ---- AIinALL Admin Control Center DTOs ----
+
+export type AdminSectionId =
+  | 'overview'
+  | 'users'
+  | 'roles'
+  | 'subscriptions'
+  | 'models'
+  | 'providers'
+  | 'routing'
+  | 'finance'
+  | 'marketing'
+  | 'config'
+  | 'alerts'
+  | 'audit';
+
+export type ModelHubCategory =
+  | 'CHAT_REASONING'
+  | 'IMAGE_GENERATION'
+  | 'VIDEO_GENERATION'
+  | 'MUSIC_AUDIO'
+  | 'CODE_STUDIO'
+  | 'SPECIALIZED';
+
+export type RoutingStrategy =
+  | 'COST_AWARE'
+  | 'QUALITY_AWARE'
+  | 'AVAILABILITY_AWARE'
+  | 'CAPABILITY_BASED';
+
+export type SystemConfigCategory =
+  | 'BRANDING'
+  | 'LOCALIZATION'
+  | 'FEATURE_FLAGS'
+  | 'SUBSCRIPTIONS'
+  | 'PRICING'
+  | 'ROUTING'
+  | 'MAINTENANCE'
+  | 'NOTIFICATIONS'
+  | 'OPERATIONS'
+  | 'SECURITY';
+
+export interface AdminAccessDto {
+  userId: string;
+  roles: string[];
+  permissions: string[];
+  isSuperAdmin: boolean;
+  isAdmin: boolean;
+  accessibleSections: {
+    overview: boolean;
+    users: boolean;
+    roles: boolean;
+    subscriptions: boolean;
+    models: boolean;
+    providers: boolean;
+    routing: boolean;
+    finance: boolean;
+    marketing: boolean;
+    config: boolean;
+    alerts: boolean;
+    auditLogs: boolean;
+  };
+}
+
+export interface AdminDashboardDto {
+  generatedAt: string;
+  storage: {
+    driver: 'prisma' | 'memory';
+    authoritative: boolean;
+    healthy: boolean;
+    latencyMs: number;
+    details: string;
+    warning: string | null;
+  };
+  systemHealth: {
+    backendStatus: 'OPERATIONAL' | 'DEGRADED';
+    nodeEnv: string;
+    maintenanceMode: boolean;
+    uptimeSeconds: number;
+    backgroundQueueStatus: string | null;
+    backgroundQueueNote: string;
+  };
+  users: {
+    total: number;
+    active: number;
+    suspended: number;
+    newLast24h: number;
+    newLast7d: number;
+    subscriptionsByTier: Record<SubscriptionTierCode, number>;
+  };
+  finance: {
+    irr: {
+      currency: 'IRR_TOMAN';
+      totalWalletAvailableMinor: string;
+      totalWalletReservedMinor: string;
+      totalTopupsMinor: string;
+      totalPlatformRevenueMinor: string;
+      netCompensatingAdjustmentsMinor: string;
+      ledgerTransactionCount: number;
+      isLedgerBalanced: boolean;
+    };
+    usd: null;
+    usdNote: string;
+  };
+  aiUsage: {
+    totalRequests: number;
+    failedRequests: number;
+    unresolvedRequests: number;
+    totalUsageRecords: number;
+    totalInputTokens: number;
+    totalOutputTokens: number;
+    activeCatalogModels: number;
+    totalCatalogModels: number;
+    runtimeConnectedModels: number;
+    topModels: Array<{
+      modelCode: string;
+      displayName: string;
+      requestCount: number;
+      totalTokens: number;
+      billedMinor: string;
+    }>;
+  };
+  providers: {
+    connectedTextAdapters: number;
+    connectedImageAdapters: number;
+    connectedVideoAdapters: number;
+    healthyCount: number;
+    unconfiguredCount: number;
+    healthReports: Array<{
+      providerCode: string;
+      status: 'UNCONFIGURED' | 'HEALTHY' | 'DEGRADED' | 'DOWN';
+      checkedAt: string;
+      latencyMs: number | null;
+      message: string;
+    }>;
+  };
+  media: {
+    imageTotal: number;
+    imageSucceeded: number;
+    imageFailed: number;
+    videoTotal: number;
+    videoSucceeded: number;
+    videoFailed: number;
+    pendingReconciliation: number;
+  };
+  voice: {
+    totalSessions: number;
+    activeSessions: number;
+    totalConsumedSeconds: number;
+    totalConsumedMinutes: number;
+    totalBilledOverageMinor: string;
+  };
+  marketing: {
+    totalCampaigns: number;
+    totalAssets: number;
+    completedAssets: number;
+    failedAssets: number;
+    totalConsumedPoints: number;
+  };
+}
+
+export interface AdminUserListItemDto {
+  id: string;
+  email: string;
+  displayName: string;
+  locale: string;
+  isActive: boolean;
+  suspendedReason: string | null;
+  suspendedAt: string | null;
+  restrictions: Record<string, unknown> | null;
+  roles: string[];
+  tierCode: SubscriptionTierCode;
+  walletAvailableMinor: string;
+  walletReservedMinor: string;
+  walletId: string | null;
+  requestCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminPaginationDto {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface AdminUserDetailDto {
+  user: {
+    id: string;
+    email: string;
+    displayName: string;
+    locale: string;
+    isActive: boolean;
+    suspendedReason: string | null;
+    suspendedAt: string | null;
+    restrictions: Record<string, unknown> | null;
+    createdAt: string;
+    updatedAt: string;
+  };
+  roles: string[];
+  permissions: string[];
+  subscription: {
+    tierCode: SubscriptionTierCode;
+    effectiveFrom: string;
+    snapshots: Array<{
+      id: string;
+      previousTierCode: SubscriptionTierCode | null;
+      tierCode: SubscriptionTierCode;
+      reason: string;
+      purchaseAmountMinor: string;
+      voiceIncludedSeconds: number;
+      imageQuotaLimit: number;
+      videoQuotaLimit: number;
+      effectiveFrom: string;
+      createdAt: string;
+    }>;
+  };
+  wallet: {
+    id: string;
+    currency: 'IRR_TOMAN';
+    availableMinor: string;
+    reservedMinor: string;
+    monthlySpendCapMinor: string | null;
+    version: number;
+  } | null;
+  usageSummary: {
+    recentRequestUsageCount: number;
+    totalTokensRecorded: number;
+    totalBilledMinor: string;
+    voiceSessionsCount: number;
+    voiceConsumedSeconds: number;
+    imageGenerationsCount: number;
+    videoGenerationsCount: number;
+  };
+  apiKeys: Array<{
+    id: string;
+    name: string;
+    keyPrefix: string;
+    status: string;
+    rateLimitRpm: number;
+    spendCapMinor: string | null;
+    spentMinor: string;
+    lastUsedAt: string | null;
+    createdAt: string;
+  }>;
+  recentAuditLogs: Array<{
+    id: string;
+    action: string;
+    resourceType: string;
+    resourceId: string | null;
+    outcome: 'SUCCESS' | 'DENIED' | 'FAILURE';
+    correlationId: string;
+    metadata: Record<string, unknown> | null;
+    createdAt: string;
+  }>;
+}
+
+export interface AdminRoleMatrixItemDto {
+  code: string;
+  description: string;
+  isAdminRole: boolean;
+  permissionCount: number;
+  permissions: string[];
+  assignedUserCount: number;
+}
+
+export interface AdminSubscriptionPlanDto {
+  tierCode: SubscriptionTierCode;
+  displayName: string;
+  description: string;
+  priceIrrMinor: string;
+  priceUsdCents: number;
+  durationDays: number;
+  chatDailyLimit: number;
+  apiRpmLimit: number;
+  marketingEnabled: boolean;
+  codeStudioEnabled: boolean;
+  allowedModelCodes: string[];
+  features: string[];
+  effectiveFrom: string;
+  isActive: boolean;
+  subscriberCount: number;
+  quotas: {
+    voice: {
+      includedMinutes: number;
+      includedSeconds: number;
+      rollingWindowHours: number;
+      allowPaidOverage: boolean;
+      overagePricePerMinuteMinor: string;
+    } | null;
+    media: {
+      imageEnabled: boolean;
+      imageQuotaLimit: number;
+      imageResetPeriodHours: number;
+      videoEnabled: boolean;
+      videoQuotaLimit: number;
+      videoResetPeriodHours: number;
+    } | null;
+    codeStudio: {
+      enabled: boolean;
+      maxWorkspaces: number;
+      maxSessionsPerDay: number;
+      maxSandboxRunsPerDay: number;
+    } | null;
+    marketing: {
+      includedCampaigns: number;
+      includedImages: number;
+      includedReels: number;
+      includedVideoMinutes: number;
+      watermarkRemovalAllowed: boolean;
+    } | null;
+  };
+  updatedAt: string;
+}
+
+export interface AdminModelCatalogItemDto {
+  id: string;
+  code: string;
+  displayName: string;
+  hubCategory: ModelHubCategory;
+  providerName: string;
+  routingProfile: RoutingProfile;
+  contextWindow: number;
+  supportsVision: boolean;
+  supportsStreaming: boolean;
+  isActive: boolean;
+  configuredConnectionStatus: string;
+  runtimeConnected: boolean;
+  effectiveConnectionStatus: 'CONNECTED' | 'IN_SETUP' | 'REQUIRES_KEY' | 'UNAVAILABLE';
+  connectionStatusNote: string;
+  capabilities: string[];
+  limitations: string[];
+  pointsCost: number;
+  termsOfUse: string;
+  directTestSupported: boolean;
+  providerMappingsCount: number;
+  pricing: {
+    id: string;
+    version: number;
+    currency: 'IRR_TOMAN';
+    inputPricePer1MMinor: string;
+    outputPricePer1MMinor: string;
+    overheadPerReqMinor: string;
+  } | null;
+  usageStats: {
+    requestCount: number;
+    totalTokens: number;
+    billedMinor: string;
+  };
+  updatedAt: string;
+}
+
+export interface AdminProviderItemDto {
+  id: string;
+  code: string;
+  displayName: string;
+  baseUrl: string | null;
+  isEnabled: boolean;
+  healthStatus: 'UNCONFIGURED' | 'HEALTHY' | 'DEGRADED' | 'DOWN';
+  runtimeAdapterConnected: boolean;
+  lastHealthCheckAt: string | null;
+  recordedProviderCostMinor: string;
+  mappings: Array<{
+    id: string;
+    modelId: string;
+    modelCode: string;
+    upstreamModelId: string;
+    priority: number;
+    isEnabled: boolean;
+  }>;
+  credentialsStored: boolean;
+  credentialsNote: string;
+  updatedAt: string;
+}
+
+export interface AdminRoutingPolicyDto {
+  code: string;
+  strategy: RoutingStrategy;
+  primaryModelCode: string;
+  fallbackModelCodes: string[];
+  providerPriority: string[];
+  timeoutMs: number;
+  maxRetries: number;
+  circuitBreakerThreshold: number;
+  allowCrossProviderFallback: boolean;
+  updatedByUserId: string | null;
+  updatedAt: string;
+}
+
+export interface AdminFinanceSummaryDto {
+  generatedAt: string;
+  irr: {
+    currency: 'IRR_TOMAN';
+    walletCount: number;
+    totalWalletAvailableMinor: string;
+    totalWalletReservedMinor: string;
+    totalTopupsMinor: string;
+    totalPlatformRevenueMinor: string;
+    totalCompensatingCreditsMinor: string;
+    totalCompensatingDebitsMinor: string;
+    recordedProviderCostMinor: string;
+    netMarginMinor: string;
+  };
+  usd: null;
+  usdNote: string;
+  reconciliation: {
+    generatedAt: string;
+    currency: 'IRR_TOMAN';
+    totalTransactionsChecked: number;
+    unbalancedTransactionIds: string[];
+    walletDiscrepancies: Array<{
+      walletId: string;
+      expectedAvailableMinor: string;
+      recordedAvailableMinor: string;
+      expectedReservedMinor: string;
+      recordedReservedMinor: string;
+    }>;
+    unresolvedRequestCount: number;
+    unresolvedRequestIds: string[];
+    isBalanced: boolean;
+  };
+  topWallets: Array<{
+    walletId: string;
+    userId: string;
+    userEmail: string | null;
+    userDisplayName: string | null;
+    currency: 'IRR_TOMAN';
+    availableMinor: string;
+    reservedMinor: string;
+    monthlySpendCapMinor: string | null;
+  }>;
+}
+
+export interface AdminFinanceTransactionDto {
+  id: string;
+  idempotencyKey: string;
+  transactionType: string;
+  currency: 'IRR_TOMAN';
+  referenceType: string;
+  referenceId: string;
+  reason: string;
+  createdByUserId: string | null;
+  createdAt: string;
+  entries: Array<{
+    id: string;
+    accountId: string;
+    accountCode: string;
+    accountType: string | null;
+    direction: 'DEBIT' | 'CREDIT';
+    amountMinor: string;
+    currency: 'IRR_TOMAN';
+  }>;
+}
+
+export interface AdminMarketingOverviewDto {
+  summary: {
+    totalCampaigns: number;
+    totalAssets: number;
+    completedAssets: number;
+    failedAssets: number;
+    totalConsumedPoints: number;
+    totalProviderCostMinor: string;
+    assetsByType: Record<string, number>;
+  };
+  tierPolicies: Array<{
+    tierCode: SubscriptionTierCode;
+    displayName: string;
+    includedCampaigns: number;
+    includedReels: number;
+    includedStories: number;
+    includedImages: number;
+    includedVideoAds: number;
+    includedVideoMinutes: number;
+    maxSingleVideoDurationSec: number;
+    includedVoiceoverOps: number;
+    allowPaidOverage: boolean;
+    pointsPerImage: number;
+    pointsPerStory: number;
+    pointsPerReel: number;
+    pointsPerVideoMinute: number;
+    pricePerPointMinor: string;
+    currency: 'IRR_TOMAN';
+    watermarkRemovalAllowed: boolean;
+    updatedAt: string;
+  }>;
+  recentCampaigns: Array<{
+    id: string;
+    userId: string;
+    title: string;
+    businessCategory: string;
+    status: string;
+    totalEstimatedPoints: number;
+    totalConsumedPoints: number;
+    createdAt: string;
+  }>;
+}
+
+export interface AdminSystemConfigItemDto {
+  key: string;
+  category: SystemConfigCategory;
+  value: unknown;
+  description: string;
+  isSensitive: boolean;
+  requiresSuperAdmin: boolean;
+  updatedByUserId: string | null;
+  updatedAt: string;
+}
+
+export interface AdminOperationalAlertDto {
+  id: string;
+  severity: 'CRITICAL' | 'WARNING' | 'INFO';
+  category:
+    | 'DATABASE'
+    | 'PROVIDERS'
+    | 'RECONCILIATION'
+    | 'FAILURES'
+    | 'LEDGER'
+    | 'SECURITY'
+    | 'MAINTENANCE';
+  title: string;
+  detail: string;
+  count: number | null;
+  detectedAt: string;
+}
+
+export interface AdminAuditLogDto {
+  id: string;
+  actorUserId: string | null;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  correlationId: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  outcome: 'SUCCESS' | 'DENIED' | 'FAILURE';
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+}
+

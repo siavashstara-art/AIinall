@@ -1,10 +1,29 @@
 import type {
+  AdminAccessDto,
+  AdminAuditLogDto,
+  AdminDashboardDto,
+  AdminFinanceSummaryDto,
+  AdminFinanceTransactionDto,
+  AdminMarketingOverviewDto,
   AdminMediaPoliciesResponseDto,
+  AdminModelCatalogItemDto,
+  AdminOperationalAlertDto,
+  AdminPaginationDto,
+  AdminProviderItemDto,
+  AdminRoleMatrixItemDto,
+  AdminRoutingPolicyDto,
+  AdminSubscriptionPlanDto,
+  AdminSystemConfigItemDto,
+  AdminUserDetailDto,
+  AdminUserListItemDto,
   AdminVoicePoliciesResponseDto,
   ApiErrorPayload,
   ApiKeyDto,
   AuthSessionDto,
   BackendModelDto,
+  ModelHubCategory,
+  RoutingStrategy,
+  SystemConfigCategory,
   CodeStudioAgentResultDto,
   CodeStudioEntitlementDto,
   CodeStudioGitHubIssueDto,
@@ -68,7 +87,7 @@ class TavanaApiClient {
   private async request<T>(
     path: string,
     options: {
-      method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+      method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
       body?: unknown;
       authenticated?: boolean;
       idempotencyKey?: string;
@@ -87,7 +106,15 @@ class TavanaApiClient {
       headers.set('Authorization', `Bearer ${this.sessionToken}`);
     }
 
-    const res = await fetch(path, {
+    const rawBase =
+      typeof import.meta !== 'undefined' &&
+      import.meta.env &&
+      typeof import.meta.env.VITE_API_BASE_URL === 'string'
+        ? import.meta.env.VITE_API_BASE_URL.trim().replace(/\/+$/, '')
+        : '';
+    const resolvedUrl = path.startsWith('http://') || path.startsWith('https://') ? path : `${rawBase}${path}`;
+
+    const res = await fetch(resolvedUrl, {
       method: options.method ?? 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -658,6 +685,303 @@ class TavanaApiClient {
       method: 'PATCH',
       body: patch,
     });
+  }
+
+  // ---- Admin Control Center APIs ----
+
+  public getAdminAccess(): Promise<AdminAccessDto> {
+    return this.request('/api/v1/admin/access');
+  }
+
+  public getAdminDashboard(): Promise<AdminDashboardDto> {
+    return this.request('/api/v1/admin/dashboard');
+  }
+
+  public listAdminAlerts(): Promise<{ generatedAt: string; alerts: AdminOperationalAlertDto[] }> {
+    return this.request('/api/v1/admin/alerts');
+  }
+
+  public listAdminUsers(params?: {
+    search?: string;
+    status?: 'active' | 'suspended' | 'all';
+    role?: string;
+    tier?: SubscriptionTierCode;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{ users: AdminUserListItemDto[]; pagination: AdminPaginationDto }> {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.status && params.status !== 'all') q.set('status', params.status);
+    if (params?.role) q.set('role', params.role);
+    if (params?.tier) q.set('tier', params.tier);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.pageSize) q.set('pageSize', String(params.pageSize));
+    const qs = q.toString();
+    return this.request(`/api/v1/admin/users${qs ? `?${qs}` : ''}`);
+  }
+
+  public getAdminUserDetail(userId: string): Promise<AdminUserDetailDto> {
+    return this.request(`/api/v1/admin/users/${encodeURIComponent(userId)}`);
+  }
+
+  public updateAdminUserStatus(
+    userId: string,
+    input: { isActive: boolean; reason?: string; restrictions?: Record<string, unknown> | null },
+  ): Promise<{ user: AdminUserDetailDto['user']; revokedSessions: number }> {
+    return this.request(`/api/v1/admin/users/${encodeURIComponent(userId)}/status`, {
+      method: 'PATCH',
+      body: input,
+    });
+  }
+
+  public replaceAdminUserRoles(
+    userId: string,
+    roles: string[],
+  ): Promise<{ userId: string; previousRoles: string[]; roles: string[] }> {
+    return this.request(`/api/v1/admin/users/${encodeURIComponent(userId)}/roles`, {
+      method: 'PUT',
+      body: { roles },
+    });
+  }
+
+  public listAdminRoles(): Promise<{ roles: AdminRoleMatrixItemDto[] }> {
+    return this.request('/api/v1/admin/roles');
+  }
+
+  public listAdminSubscriptionPlans(): Promise<{ plans: AdminSubscriptionPlanDto[] }> {
+    return this.request('/api/v1/admin/subscriptions/plans');
+  }
+
+  public updateAdminSubscriptionPlan(
+    tierCode: SubscriptionTierCode,
+    patch: Partial<{
+      displayName: string;
+      description: string;
+      priceIrrMinor: string;
+      priceUsdCents: number;
+      durationDays: number;
+      chatDailyLimit: number;
+      apiRpmLimit: number;
+      marketingEnabled: boolean;
+      codeStudioEnabled: boolean;
+      allowedModelCodes: string[];
+      features: string[];
+      effectiveFrom: string;
+      isActive: boolean;
+    }>,
+  ): Promise<{ plan: AdminSubscriptionPlanDto; historicalSnapshotsPreserved: boolean }> {
+    return this.request(`/api/v1/admin/subscriptions/plans/${encodeURIComponent(tierCode)}`, {
+      method: 'PATCH',
+      body: patch,
+    });
+  }
+
+  public listAdminModels(): Promise<{ models: AdminModelCatalogItemDto[] }> {
+    return this.request('/api/v1/admin/models');
+  }
+
+  public createAdminModel(input: {
+    code: string;
+    displayName: string;
+    routingProfile: RoutingProfile;
+    contextWindow: number;
+    supportsVision: boolean;
+    supportsStreaming: boolean;
+    isActive: boolean;
+    hubCategory: ModelHubCategory;
+    providerName: string;
+    pointsCost: number;
+    inputPricePer1MMinor: string;
+    outputPricePer1MMinor: string;
+    overheadPerReqMinor: string;
+  }): Promise<{ model: AdminModelCatalogItemDto }> {
+    return this.request('/api/v1/admin/models', { method: 'POST', body: input });
+  }
+
+  public updateAdminModel(
+    modelId: string,
+    patch: Partial<{
+      displayName: string;
+      routingProfile: RoutingProfile;
+      contextWindow: number;
+      supportsVision: boolean;
+      supportsStreaming: boolean;
+      isActive: boolean;
+      hubCategory: ModelHubCategory;
+      providerName: string;
+      pointsCost: number;
+      pricing: {
+        inputPricePer1MMinor: string;
+        outputPricePer1MMinor: string;
+        overheadPerReqMinor: string;
+      };
+    }>,
+  ): Promise<{ model: AdminModelCatalogItemDto }> {
+    return this.request(`/api/v1/admin/models/${encodeURIComponent(modelId)}`, {
+      method: 'PATCH',
+      body: patch,
+    });
+  }
+
+  public listAdminProviders(): Promise<{
+    providers: AdminProviderItemDto[];
+    runtimeHealthReports: AdminDashboardDto['providers']['healthReports'];
+    recordedVoiceProviderCostMinor: string;
+  }> {
+    return this.request('/api/v1/admin/providers');
+  }
+
+  public upsertAdminProvider(input: {
+    code: string;
+    displayName: string;
+    baseUrl: string | null;
+    isEnabled: boolean;
+  }): Promise<{ provider: AdminProviderItemDto }> {
+    return this.request('/api/v1/admin/providers', { method: 'POST', body: input });
+  }
+
+  public updateAdminProvider(
+    providerId: string,
+    patch: Partial<{ displayName: string; baseUrl: string | null; isEnabled: boolean }>,
+  ): Promise<{ provider: AdminProviderItemDto }> {
+    return this.request(`/api/v1/admin/providers/${encodeURIComponent(providerId)}`, {
+      method: 'PATCH',
+      body: patch,
+    });
+  }
+
+  public getAdminRoutingPolicy(): Promise<{ policy: AdminRoutingPolicyDto }> {
+    return this.request('/api/v1/admin/routing/policy');
+  }
+
+  public updateAdminRoutingPolicy(input: {
+    strategy: RoutingStrategy;
+    primaryModelCode: string;
+    fallbackModelCodes: string[];
+    providerPriority: string[];
+    timeoutMs: number;
+    maxRetries: number;
+    circuitBreakerThreshold: number;
+    allowCrossProviderFallback: boolean;
+  }): Promise<{ policy: AdminRoutingPolicyDto }> {
+    return this.request('/api/v1/admin/routing/policy', { method: 'PATCH', body: input });
+  }
+
+  public getAdminFinanceSummary(): Promise<AdminFinanceSummaryDto> {
+    return this.request('/api/v1/admin/finance/summary');
+  }
+
+  public listAdminFinanceTransactions(params?: {
+    transactionType?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{ transactions: AdminFinanceTransactionDto[]; pagination: AdminPaginationDto }> {
+    const q = new URLSearchParams();
+    if (params?.transactionType) q.set('transactionType', params.transactionType);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.pageSize) q.set('pageSize', String(params.pageSize));
+    const qs = q.toString();
+    return this.request(`/api/v1/admin/finance/transactions${qs ? `?${qs}` : ''}`);
+  }
+
+  public createAdminCompensatingAdjustment(input: {
+    userId: string;
+    direction: 'CREDIT_USER' | 'DEBIT_USER';
+    amountMinor: string;
+    idempotencyKey: string;
+    referenceId: string;
+    reason: string;
+  }): Promise<{
+    replayed: boolean;
+    wallet: { id: string; userId: string; availableMinor: string; reservedMinor: string };
+    transaction: { id: string; idempotencyKey: string; referenceId: string };
+  }> {
+    return this.request('/api/v1/admin/finance/adjustments', { method: 'POST', body: input });
+  }
+
+  public listAdminUnresolvedRequests(): Promise<{
+    requests: Array<{
+      id: string;
+      userId: string;
+      walletId: string;
+      state: string;
+      reservedAmountMinor: string;
+      currency: 'IRR_TOMAN';
+      errorCode: string | null;
+      errorMessage: string | null;
+      createdAt: string;
+    }>;
+  }> {
+    return this.request('/api/v1/admin/requests/unresolved');
+  }
+
+  public reconcileAdminRequest(
+    requestId: string,
+    input:
+      | { resolution: 'SETTLE'; actualCostMinor: string; notes: string; idempotencyKey: string }
+      | { resolution: 'RELEASE'; notes: string; idempotencyKey: string },
+  ): Promise<{ requestId: string; state: string; replayed: boolean }> {
+    return this.request(`/api/v1/admin/requests/${encodeURIComponent(requestId)}/reconcile`, {
+      method: 'POST',
+      body: input,
+    });
+  }
+
+  public getAdminMarketingOverview(): Promise<AdminMarketingOverviewDto> {
+    return this.request('/api/v1/admin/marketing/overview');
+  }
+
+  public updateAdminMarketingPolicy(
+    tierCode: SubscriptionTierCode,
+    patch: Partial<{
+      includedCampaigns: number;
+      includedImages: number;
+      includedReels: number;
+      includedVideoMinutes: number;
+      allowPaidOverage: boolean;
+      watermarkRemovalAllowed: boolean;
+      pricePerPointMinor: string;
+    }>,
+  ): Promise<{ policy: AdminMarketingOverviewDto['tierPolicies'][number] }> {
+    return this.request(`/api/v1/admin/marketing/policies/${encodeURIComponent(tierCode)}`, {
+      method: 'PATCH',
+      body: patch,
+    });
+  }
+
+  public listAdminSystemConfigs(): Promise<{ configs: AdminSystemConfigItemDto[] }> {
+    return this.request('/api/v1/admin/config');
+  }
+
+  public updateAdminSystemConfig(
+    key: string,
+    input: {
+      value: unknown;
+      category?: SystemConfigCategory;
+      description?: string;
+    },
+  ): Promise<{ config: AdminSystemConfigItemDto }> {
+    return this.request(`/api/v1/admin/config/${encodeURIComponent(key)}`, {
+      method: 'PATCH',
+      body: input,
+    });
+  }
+
+  public listAdminAuditLogs(params?: {
+    search?: string;
+    outcome?: 'SUCCESS' | 'DENIED' | 'FAILURE';
+    resourceType?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{ auditLogs: AdminAuditLogDto[]; pagination: AdminPaginationDto }> {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.outcome) q.set('outcome', params.outcome);
+    if (params?.resourceType) q.set('resourceType', params.resourceType);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.pageSize) q.set('pageSize', String(params.pageSize));
+    const qs = q.toString();
+    return this.request(`/api/v1/admin/audit-logs${qs ? `?${qs}` : ''}`);
   }
 }
 

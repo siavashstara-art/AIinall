@@ -4,5 +4,26 @@ dist/
 coverage/
 .DS_Store
 *.log
-.env*
+
+# Environment files (NEVER commit real credentials)
+.env
+.env.*
 !.env.example
+!.env.production.example
+
+# Android signing keystores, private keys & temporary release credentials
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pk8
+*.pem
+*.b64
+keystore.properties
+android/keystore.properties
+android/local.properties
+.android-signing/
+release-artifacts/
+google-services.json
+android/app/google-services.json
+

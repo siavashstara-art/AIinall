@@ -152,6 +152,134 @@ export class LedgerService {
   }
 
   /**
+   * Append-only compensating financial adjustment (strictly double-entry, NEVER mutates existing entries).
+   * CREDIT_USER: DEBIT PLATFORM_ADJUSTMENT, CREDIT USER_AVAILABLE.
+   * DEBIT_USER:  DEBIT USER_AVAILABLE, CREDIT PLATFORM_ADJUSTMENT (checks non-negative balance).
+   */
+  public async createCompensatingAdjustment(
+    input: {
+      walletId: string;
+      direction: 'CREDIT_USER' | 'DEBIT_USER';
+      amountMinor: bigint;
+      idempotencyKey: string;
+      referenceId: string;
+      reason: string;
+    },
+    meta: LedgerAuditMeta,
+  ): Promise<{ wallet: WalletEntity; transaction: LedgerTransactionWithEntries; replayed: boolean }> {
+    assertPositiveMinor(input.amountMinor, 'amountMinor');
+
+    return this.store.runTransaction(async (tx) => {
+      const existingTx = await tx.findLedgerTransactionByIdempotencyKey(input.idempotencyKey);
+      const wallet = await tx.lockWalletById(input.walletId);
+      if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
+
+      if (existingTx) {
+        return { wallet, transaction: existingTx, replayed: true };
+      }
+
+      if (input.direction === 'DEBIT_USER' && wallet.availableMinor < input.amountMinor) {
+        throw new AppError(
+          402,
+          'INSUFFICIENT_FUNDS',
+          'Compensating debit exceeds user available wallet balance.',
+          {
+            availableMinor: wallet.availableMinor.toString(),
+            requestedDebitMinor: input.amountMinor.toString(),
+          },
+        );
+      }
+
+      const { availableAccount } = await this.getWalletAccounts(tx, wallet);
+      const adjustmentAccount = await tx.findOrCreateLedgerAccount({
+        code: `PLATFORM:ADJUSTMENT:${wallet.currency}`,
+        walletId: null,
+        accountType: 'PLATFORM_ADJUSTMENT',
+        currency: wallet.currency,
+      });
+
+      const entries =
+        input.direction === 'CREDIT_USER'
+          ? [
+              {
+                accountId: adjustmentAccount.id,
+                direction: 'DEBIT' as const,
+                amountMinor: input.amountMinor,
+                currency: wallet.currency,
+              },
+              {
+                accountId: availableAccount.id,
+                direction: 'CREDIT' as const,
+                amountMinor: input.amountMinor,
+                currency: wallet.currency,
+              },
+            ]
+          : [
+              {
+                accountId: availableAccount.id,
+                direction: 'DEBIT' as const,
+                amountMinor: input.amountMinor,
+                currency: wallet.currency,
+              },
+              {
+                accountId: adjustmentAccount.id,
+                direction: 'CREDIT' as const,
+                amountMinor: input.amountMinor,
+                currency: wallet.currency,
+              },
+            ];
+
+      const ledgerTx = await tx.createLedgerTransactionWithEntries(
+        {
+          idempotencyKey: input.idempotencyKey,
+          transactionType: 'RECONCILIATION_ADJUSTMENT',
+          currency: wallet.currency,
+          referenceType: 'ADMIN_COMPENSATING_ADJUSTMENT',
+          referenceId: input.referenceId,
+          reason: input.reason,
+          requestRecordId: null,
+          createdByUserId: meta.actorUserId,
+        },
+        entries,
+      );
+
+      const nextAvailable =
+        input.direction === 'CREDIT_USER'
+          ? wallet.availableMinor + input.amountMinor
+          : wallet.availableMinor - input.amountMinor;
+
+      const updatedWallet = await tx.updateWalletBalances(wallet.id, {
+        availableMinor: nextAvailable,
+        reservedMinor: wallet.reservedMinor,
+        expectedVersion: wallet.version,
+      });
+
+      await this.audit.record(
+        {
+          actorUserId: meta.actorUserId,
+          action: 'admin.finance.compensating_adjustment',
+          resourceType: 'wallet',
+          resourceId: wallet.id,
+          correlationId: meta.correlationId,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+          outcome: 'SUCCESS',
+          metadata: {
+            transactionId: ledgerTx.id,
+            direction: input.direction,
+            amountMinor: input.amountMinor.toString(),
+            referenceId: input.referenceId,
+            reason: input.reason,
+          },
+        },
+        tx,
+      );
+
+      return { wallet: updatedWallet, transaction: ledgerTx, replayed: false };
+    });
+  }
+
+  /**
    * Atomically reserve funds for a billable request.
    * Double-entry: DEBIT USER_AVAILABLE, CREDIT USER_RESERVED.
    * Guarantees zero negative available balance even under concurrent requests.

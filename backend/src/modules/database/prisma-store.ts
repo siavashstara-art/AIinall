@@ -1,10 +1,15 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AppError } from '../configuration/errors.js';
 import {
+  ADMIN_ROLE_DESCRIPTIONS,
   DEFAULT_CODE_STUDIO_TIER_POLICIES,
+  DEFAULT_MARKETING_TIER_POLICIES,
   DEFAULT_MEDIA_TIER_POLICIES,
   DEFAULT_MODEL_SEEDS,
   DEFAULT_ROLE_PERMISSIONS,
+  DEFAULT_ROUTING_POLICY,
+  DEFAULT_SUBSCRIPTION_PLAN_CONFIGS,
+  DEFAULT_SYSTEM_CONFIGS,
   DEFAULT_VOICE_MODEL_SEEDS,
   DEFAULT_VOICE_TIER_POLICIES,
 } from './seeds.js';
@@ -23,20 +28,29 @@ import type {
   LedgerEntryEntity,
   LedgerTransactionEntity,
   LedgerTransactionWithEntries,
+  MarketingAssetEntity,
+  MarketingCampaignEntity,
+  MarketingTierPolicyEntity,
   MediaGenerationRecordEntity,
   MediaGenerationType,
   MediaTierPolicyEntity,
   ModelEntity,
   PricingVersionEntity,
   ProviderEntity,
+  ProviderModelEntity,
   RequestRecordEntity,
+  RoleEntity,
+  RoutingPolicyEntity,
   SessionEntity,
   StorageTx,
   SubscriptionEntitlementSnapshotEntity,
+  SubscriptionPlanConfigEntity,
   SubscriptionTierCode,
+  SystemConfigEntity,
   UsageRecordEntity,
   UserEntity,
   UserSubscriptionEntity,
+  UserWatermarkPreferenceEntity,
   VoiceModelConfigEntity,
   VoiceTierPolicyEntity,
   VoiceUsageRecordEntity,
@@ -61,26 +75,60 @@ function mapPrismaError(error: unknown): never {
 function buildPrismaTx(client: PrismaLike): StorageTx {
   return {
     async findUserByEmail(email) {
-      return client.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+      return (await client.user.findUnique({ where: { email: email.trim().toLowerCase() } })) as UserEntity | null;
     },
     async findUserById(id) {
-      return client.user.findUnique({ where: { id } });
+      return (await client.user.findUnique({ where: { id } })) as UserEntity | null;
     },
     async listUsers(limit) {
-      return client.user.findMany({ orderBy: { createdAt: 'desc' }, take: limit });
+      return (await client.user.findMany({ orderBy: { createdAt: 'desc' }, take: limit })) as UserEntity[];
     },
     async createUser(input) {
       try {
-        return await client.user.create({
-          data: { ...input, email: input.email.trim().toLowerCase() },
-        });
+        return (await client.user.create({
+          data: {
+            email: input.email.trim().toLowerCase(),
+            passwordHash: input.passwordHash,
+            displayName: input.displayName,
+            locale: input.locale,
+            isActive: input.isActive,
+            emailVerifiedAt: input.emailVerifiedAt,
+            ...(input.suspendedReason !== undefined ? { suspendedReason: input.suspendedReason } : {}),
+            ...(input.suspendedAt !== undefined ? { suspendedAt: input.suspendedAt } : {}),
+            ...(input.restrictionsJson !== undefined
+              ? {
+                  restrictionsJson:
+                    input.restrictionsJson === null
+                      ? Prisma.JsonNull
+                      : (input.restrictionsJson as Prisma.InputJsonValue),
+                }
+              : {}),
+          },
+        })) as UserEntity;
       } catch (err) {
         mapPrismaError(err);
       }
     },
     async updateUser(id, patch) {
       try {
-        return await client.user.update({ where: { id }, data: patch });
+        return (await client.user.update({
+          where: { id },
+          data: {
+            ...(patch.displayName !== undefined ? { displayName: patch.displayName } : {}),
+            ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
+            ...(patch.isActive !== undefined ? { isActive: patch.isActive } : {}),
+            ...(patch.suspendedReason !== undefined ? { suspendedReason: patch.suspendedReason } : {}),
+            ...(patch.suspendedAt !== undefined ? { suspendedAt: patch.suspendedAt } : {}),
+            ...(patch.restrictionsJson !== undefined
+              ? {
+                  restrictionsJson:
+                    patch.restrictionsJson === null
+                      ? Prisma.JsonNull
+                      : (patch.restrictionsJson as Prisma.InputJsonValue),
+                }
+              : {}),
+          },
+        })) as UserEntity;
       } catch (err) {
         mapPrismaError(err);
       }
@@ -93,6 +141,24 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
         create: { userId, roleId: role.id },
         update: {},
       });
+    },
+    async replaceUserRoles(userId, roleCodes) {
+      const user = await client.user.findUnique({ where: { id: userId } });
+      if (!user) throw new AppError(404, 'NOT_FOUND', 'User not found.');
+      const uniqueCodes = [...new Set(roleCodes)];
+      const roles = await client.role.findMany({ where: { code: { in: uniqueCodes } } });
+      if (roles.length !== uniqueCodes.length) {
+        const found = new Set(roles.map((r) => r.code));
+        const missing = uniqueCodes.find((c) => !found.has(c));
+        throw new AppError(404, 'NOT_FOUND', `Role ${missing} not found.`);
+      }
+      await client.userRole.deleteMany({ where: { userId } });
+      if (roles.length > 0) {
+        await client.userRole.createMany({
+          data: roles.map((r) => ({ userId, roleId: r.id })),
+        });
+      }
+      return uniqueCodes;
     },
     async getUserRoleCodes(userId) {
       const rows = await client.userRole.findMany({
@@ -122,6 +188,26 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
       }
       return [...codes];
     },
+    async listRolesWithPermissions() {
+      const rows = await client.role.findMany({
+        include: {
+          rolePermissions: {
+            include: { permission: true },
+          },
+        },
+        orderBy: { code: 'asc' },
+      });
+      return rows.map((r) => ({
+        role: {
+          id: r.id,
+          code: r.code,
+          name: r.name,
+          description: r.description,
+          createdAt: r.createdAt,
+        } as RoleEntity,
+        permissionCodes: r.rolePermissions.map((rp) => rp.permission.code).sort(),
+      }));
+    },
 
     async createSession(input) {
       return client.session.create({ data: input });
@@ -131,6 +217,13 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
     },
     async revokeSession(id, revokedAt) {
       await client.session.update({ where: { id }, data: { revokedAt } });
+    },
+    async revokeAllUserSessions(userId, revokedAt) {
+      const res = await client.session.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt },
+      });
+      return res.count;
     },
 
     async createApiKey(input) {
@@ -143,6 +236,11 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
     async listApiKeysByUser(userId) {
       return (await client.apiKey.findMany({
         where: { userId },
+        orderBy: { createdAt: 'desc' },
+      })) as ApiKeyEntity[];
+    },
+    async listAllApiKeys() {
+      return (await client.apiKey.findMany({
         orderBy: { createdAt: 'desc' },
       })) as ApiKeyEntity[];
     },
@@ -181,6 +279,49 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
           supportsVision: m.supportsVision,
           supportsStreaming: m.supportsStreaming,
           isActive: m.isActive,
+          hubCategory: (m.hubCategory as ModelEntity['hubCategory']) ?? undefined,
+          providerName: m.providerName ?? undefined,
+          connectionStatus: (m.connectionStatus as ModelEntity['connectionStatus']) ?? undefined,
+          capabilities: m.capabilities,
+          limitations: m.limitations,
+          pointsCost: m.pointsCost ?? undefined,
+          termsOfUse: m.termsOfUse ?? undefined,
+          directTestSupported: m.directTestSupported ?? undefined,
+          createdAt: m.createdAt,
+          updatedAt: m.updatedAt,
+        } as ModelEntity,
+        activePricing: (m.pricingVersions[0] as PricingVersionEntity | undefined) ?? null,
+      }));
+    },
+    async listAllModels() {
+      const models = await client.model.findMany({
+        include: {
+          pricingVersions: {
+            where: { isActive: true },
+            orderBy: { version: 'desc' },
+            take: 1,
+          },
+        },
+        orderBy: { code: 'asc' },
+      });
+      return models.map((m) => ({
+        model: {
+          id: m.id,
+          code: m.code,
+          displayName: m.displayName,
+          routingProfile: m.routingProfile,
+          contextWindow: m.contextWindow,
+          supportsVision: m.supportsVision,
+          supportsStreaming: m.supportsStreaming,
+          isActive: m.isActive,
+          hubCategory: (m.hubCategory as ModelEntity['hubCategory']) ?? undefined,
+          providerName: m.providerName ?? undefined,
+          connectionStatus: (m.connectionStatus as ModelEntity['connectionStatus']) ?? undefined,
+          capabilities: m.capabilities,
+          limitations: m.limitations,
+          pointsCost: m.pointsCost ?? undefined,
+          termsOfUse: m.termsOfUse ?? undefined,
+          directTestSupported: m.directTestSupported ?? undefined,
           createdAt: m.createdAt,
           updatedAt: m.updatedAt,
         } as ModelEntity,
@@ -199,8 +340,140 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
         orderBy: { version: 'desc' },
       })) as PricingVersionEntity | null;
     },
+    async createModelWithPricing(input) {
+      try {
+        const model = await client.model.create({
+          data: {
+            code: input.code.trim(),
+            displayName: input.displayName.trim(),
+            routingProfile: input.routingProfile,
+            contextWindow: input.contextWindow,
+            supportsVision: input.supportsVision,
+            supportsStreaming: input.supportsStreaming,
+            isActive: input.isActive,
+            hubCategory: input.hubCategory ?? 'CHAT_REASONING',
+            providerName: input.providerName ?? null,
+            connectionStatus: input.connectionStatus ?? 'IN_SETUP',
+            capabilities: input.capabilities ?? [],
+            limitations: input.limitations ?? [],
+            pointsCost: input.pointsCost ?? 1,
+            termsOfUse: input.termsOfUse ?? null,
+            directTestSupported: input.directTestSupported ?? false,
+          },
+        });
+        const pricing = await client.pricingVersion.create({
+          data: {
+            modelId: model.id,
+            version: 1,
+            currency: 'IRR_TOMAN',
+            inputPricePer1MMinor: input.pricing.inputPricePer1MMinor,
+            outputPricePer1MMinor: input.pricing.outputPricePer1MMinor,
+            overheadPerReqMinor: input.pricing.overheadPerReqMinor,
+            isActive: true,
+          },
+        });
+        return {
+          model: model as unknown as ModelEntity,
+          activePricing: pricing as PricingVersionEntity,
+        };
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async updateModel(id, patch) {
+      try {
+        return (await client.model.update({
+          where: { id },
+          data: patch,
+        })) as unknown as ModelEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async upsertModelPricing(modelId, pricing) {
+      try {
+        const now = new Date();
+        const latest = await client.pricingVersion.findFirst({
+          where: { modelId },
+          orderBy: { version: 'desc' },
+        });
+        await client.pricingVersion.updateMany({
+          where: { modelId, isActive: true },
+          data: { isActive: false, effectiveTo: now },
+        });
+        return (await client.pricingVersion.create({
+          data: {
+            modelId,
+            version: (latest?.version ?? 0) + 1,
+            currency: 'IRR_TOMAN',
+            inputPricePer1MMinor: pricing.inputPricePer1MMinor,
+            outputPricePer1MMinor: pricing.outputPricePer1MMinor,
+            overheadPerReqMinor: pricing.overheadPerReqMinor,
+            effectiveFrom: now,
+            isActive: true,
+          },
+        })) as PricingVersionEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
     async listProviders() {
-      return (await client.provider.findMany()) as ProviderEntity[];
+      return (await client.provider.findMany({ orderBy: { code: 'asc' } })) as ProviderEntity[];
+    },
+    async findProviderById(id) {
+      return (await client.provider.findUnique({ where: { id } })) as ProviderEntity | null;
+    },
+    async findProviderByCode(code) {
+      return (await client.provider.findUnique({ where: { code } })) as ProviderEntity | null;
+    },
+    async upsertProvider(input) {
+      try {
+        return (await client.provider.upsert({
+          where: { code: input.code },
+          create: input,
+          update: {
+            displayName: input.displayName,
+            baseUrl: input.baseUrl,
+            isEnabled: input.isEnabled,
+            healthStatus: input.healthStatus,
+          },
+        })) as ProviderEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async updateProvider(id, patch) {
+      try {
+        return (await client.provider.update({
+          where: { id },
+          data: patch,
+        })) as ProviderEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async listProviderModels(providerId) {
+      return (await client.providerModel.findMany({
+        where: providerId ? { providerId } : undefined,
+        orderBy: { priority: 'asc' },
+      })) as ProviderModelEntity[];
+    },
+    async upsertProviderModel(input) {
+      try {
+        return (await client.providerModel.upsert({
+          where: {
+            providerId_modelId: { providerId: input.providerId, modelId: input.modelId },
+          },
+          create: input,
+          update: {
+            upstreamModelId: input.upstreamModelId,
+            priority: input.priority,
+            isEnabled: input.isEnabled,
+          },
+        })) as ProviderModelEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
     },
 
     async createWalletWithAccounts(userId, currency) {
@@ -733,6 +1006,272 @@ function buildPrismaTx(client: PrismaLike): StorageTx {
         ...(limit ? { take: limit } : {}),
       })) as CodeStudioRunRecordEntity[];
     },
+
+    // Marketing Agent Policies, Watermarks, Campaigns & Assets
+    async listMarketingTierPolicies() {
+      const rows = (await (client as any).marketingTierPolicy?.findMany?.({
+        orderBy: { tierCode: 'asc' },
+      })) || [];
+      return rows as MarketingTierPolicyEntity[];
+    },
+    async findMarketingTierPolicy(tierCode) {
+      return (await (client as any).marketingTierPolicy?.findUnique?.({
+        where: { tierCode },
+      })) as MarketingTierPolicyEntity | null;
+    },
+    async updateMarketingTierPolicy(tierCode, patch) {
+      try {
+        return (await (client as any).marketingTierPolicy.update({
+          where: { tierCode },
+          data: patch,
+        })) as MarketingTierPolicyEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async findUserWatermarkPreference(userId) {
+      const pref = await (client as any).userWatermarkPreference?.findUnique?.({ where: { userId } });
+      if (pref) return pref as UserWatermarkPreferenceEntity;
+      return (await (client as any).userWatermarkPreference?.create?.({
+        data: {
+          userId,
+          enabled: true,
+          text: 'AIinALL',
+          placement: 'BOTTOM_RIGHT',
+          style: 'COMBINED',
+          opacityPercent: 80,
+          scalePercent: 15,
+        },
+      })) as UserWatermarkPreferenceEntity;
+    },
+    async upsertUserWatermarkPreference(userId, patch) {
+      try {
+        return (await (client as any).userWatermarkPreference.upsert({
+          where: { userId },
+          create: {
+            userId,
+            enabled: patch.enabled !== undefined ? patch.enabled : true,
+            text: patch.text !== undefined ? patch.text : 'AIinALL',
+            placement: patch.placement !== undefined ? patch.placement : 'BOTTOM_RIGHT',
+            style: patch.style !== undefined ? patch.style : 'COMBINED',
+            opacityPercent: patch.opacityPercent !== undefined ? patch.opacityPercent : 80,
+            scalePercent: patch.scalePercent !== undefined ? patch.scalePercent : 15,
+          },
+          update: patch,
+        })) as UserWatermarkPreferenceEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async createMarketingCampaign(input) {
+      try {
+        return (await (client as any).marketingCampaign.create({
+          data: {
+            ...input,
+            conversationMessagesJson: input.conversationMessagesJson as unknown as Prisma.InputJsonValue,
+            scenariosJson: input.scenariosJson as unknown as Prisma.InputJsonValue,
+          },
+        })) as MarketingCampaignEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async findMarketingCampaignById(id) {
+      return (await (client as any).marketingCampaign?.findUnique?.({
+        where: { id },
+      })) as MarketingCampaignEntity | null;
+    },
+    async listMarketingCampaignsByUser(userId, limit) {
+      return (await (client as any).marketingCampaign?.findMany?.({
+        where: { userId },
+        orderBy: { updatedAt: 'desc' },
+        ...(limit ? { take: limit } : {}),
+      })) as MarketingCampaignEntity[];
+    },
+    async updateMarketingCampaign(id, patch) {
+      try {
+        return (await (client as any).marketingCampaign.update({
+          where: { id },
+          data: {
+            ...patch,
+            ...(patch.conversationMessagesJson !== undefined
+              ? { conversationMessagesJson: patch.conversationMessagesJson as unknown as Prisma.InputJsonValue }
+              : {}),
+            ...(patch.scenariosJson !== undefined
+              ? { scenariosJson: patch.scenariosJson as unknown as Prisma.InputJsonValue }
+              : {}),
+          },
+        })) as MarketingCampaignEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async deleteMarketingCampaign(id) {
+      await (client as any).marketingCampaign?.delete?.({ where: { id } });
+    },
+    async createMarketingAsset(input) {
+      try {
+        return (await (client as any).marketingAsset.create({
+          data: input,
+        })) as MarketingAssetEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+    async findMarketingAssetById(id) {
+      return (await (client as any).marketingAsset?.findUnique?.({
+        where: { id },
+      })) as MarketingAssetEntity | null;
+    },
+    async listMarketingAssetsByCampaign(campaignId) {
+      return (await (client as any).marketingAsset?.findMany?.({
+        where: { campaignId },
+        orderBy: { createdAt: 'asc' },
+      })) as MarketingAssetEntity[];
+    },
+    async listMarketingAssetsByUser(userId, limit) {
+      return (await (client as any).marketingAsset?.findMany?.({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        ...(limit ? { take: limit } : {}),
+      })) as MarketingAssetEntity[];
+    },
+    async updateMarketingAsset(id, patch) {
+      try {
+        return (await (client as any).marketingAsset.update({
+          where: { id },
+          data: patch,
+        })) as MarketingAssetEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+
+    // Admin Control Center Platform Aggregations, Plans, Routing Policy & System Config
+    async listAllRequests(limit) {
+      return (await client.requestRecord.findMany({
+        orderBy: { createdAt: 'desc' },
+        ...(limit ? { take: limit } : {}),
+      })) as RequestRecordEntity[];
+    },
+    async listAllUsageRecords(limit) {
+      return (await client.usageRecord.findMany({
+        orderBy: { createdAt: 'desc' },
+        ...(limit ? { take: limit } : {}),
+      })) as UsageRecordEntity[];
+    },
+    async listAllUserSubscriptions() {
+      return (await client.userSubscription.findMany()) as UserSubscriptionEntity[];
+    },
+    async listAllVoiceUsageRecords(limit) {
+      return (await client.voiceUsageRecord.findMany({
+        orderBy: { startedAt: 'desc' },
+        ...(limit ? { take: limit } : {}),
+      })) as VoiceUsageRecordEntity[];
+    },
+    async listAllMediaGenerations(limit) {
+      return (await client.mediaGenerationRecord.findMany({
+        orderBy: { startedAt: 'desc' },
+        ...(limit ? { take: limit } : {}),
+      })) as MediaGenerationRecordEntity[];
+    },
+    async listAllMarketingCampaigns(limit) {
+      return (await client.marketingCampaign.findMany({
+        orderBy: { updatedAt: 'desc' },
+        ...(limit ? { take: limit } : {}),
+      })) as unknown as MarketingCampaignEntity[];
+    },
+    async listAllMarketingAssets(limit) {
+      return (await client.marketingAsset.findMany({
+        orderBy: { createdAt: 'desc' },
+        ...(limit ? { take: limit } : {}),
+      })) as unknown as MarketingAssetEntity[];
+    },
+
+    async listSubscriptionPlanConfigs() {
+      const order: SubscriptionTierCode[] = ['FREE', 'BASIC_GO', 'PLUS', 'PRO'];
+      const rows = (await client.subscriptionPlanConfig.findMany()) as SubscriptionPlanConfigEntity[];
+      return order
+        .map((code) => rows.find((r) => r.tierCode === code))
+        .filter((r): r is SubscriptionPlanConfigEntity => Boolean(r));
+    },
+    async findSubscriptionPlanConfig(tierCode) {
+      return (await client.subscriptionPlanConfig.findUnique({
+        where: { tierCode },
+      })) as SubscriptionPlanConfigEntity | null;
+    },
+    async updateSubscriptionPlanConfig(tierCode, patch) {
+      try {
+        return (await client.subscriptionPlanConfig.update({
+          where: { tierCode },
+          data: patch,
+        })) as SubscriptionPlanConfigEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+
+    async findRoutingPolicy(code) {
+      return (await client.routingPolicy.findUnique({
+        where: { code },
+      })) as RoutingPolicyEntity | null;
+    },
+    async upsertRoutingPolicy(input) {
+      try {
+        return (await client.routingPolicy.upsert({
+          where: { code: input.code },
+          create: input,
+          update: {
+            strategy: input.strategy,
+            primaryModelCode: input.primaryModelCode,
+            fallbackModelCodes: input.fallbackModelCodes,
+            providerPriority: input.providerPriority,
+            timeoutMs: input.timeoutMs,
+            maxRetries: input.maxRetries,
+            circuitBreakerThreshold: input.circuitBreakerThreshold,
+            allowCrossProviderFallback: input.allowCrossProviderFallback,
+            updatedByUserId: input.updatedByUserId,
+          },
+        })) as RoutingPolicyEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
+
+    async listSystemConfigs() {
+      return (await client.systemConfig.findMany({
+        orderBy: { key: 'asc' },
+      })) as unknown as SystemConfigEntity[];
+    },
+    async findSystemConfig(key) {
+      return (await client.systemConfig.findUnique({
+        where: { key },
+      })) as unknown as SystemConfigEntity | null;
+    },
+    async upsertSystemConfig(input) {
+      try {
+        return (await client.systemConfig.upsert({
+          where: { key: input.key },
+          create: {
+            key: input.key,
+            category: input.category,
+            valueJson: input.valueJson as Prisma.InputJsonValue,
+            description: input.description,
+            isSensitive: input.isSensitive,
+            updatedByUserId: input.updatedByUserId,
+          },
+          update: {
+            category: input.category,
+            valueJson: input.valueJson as Prisma.InputJsonValue,
+            description: input.description,
+            isSensitive: input.isSensitive,
+            updatedByUserId: input.updatedByUserId,
+          },
+        })) as unknown as SystemConfigEntity;
+      } catch (err) {
+        mapPrismaError(err);
+      }
+    },
   };
 }
 
@@ -760,8 +1299,14 @@ export class PrismaDataStore implements DataStore {
       for (const [roleCode, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
         const role = await this.prisma.role.upsert({
           where: { code: roleCode },
-          create: { code: roleCode, name: roleCode, description: `${roleCode} role` },
-          update: {},
+          create: {
+            code: roleCode,
+            name: roleCode,
+            description: ADMIN_ROLE_DESCRIPTIONS[roleCode] ?? `${roleCode} role`,
+          },
+          update: {
+            description: ADMIN_ROLE_DESCRIPTIONS[roleCode] ?? `${roleCode} role`,
+          },
         });
         for (const permCode of perms) {
           const perm = await this.prisma.permission.upsert({
@@ -910,6 +1455,85 @@ export class PrismaDataStore implements DataStore {
           update: {},
         });
       }
+
+      for (const mtp of DEFAULT_MARKETING_TIER_POLICIES) {
+        await this.prisma.marketingTierPolicy.upsert({
+          where: { tierCode: mtp.tierCode },
+          create: {
+            tierCode: mtp.tierCode,
+            displayName: mtp.displayName,
+            includedCampaigns: mtp.includedCampaigns,
+            includedReels: mtp.includedReels,
+            includedStories: mtp.includedStories,
+            includedImages: mtp.includedImages,
+            includedVideoAds: mtp.includedVideoAds,
+            includedVideoMinutes: mtp.includedVideoMinutes,
+            maxSingleVideoDurationSec: mtp.maxSingleVideoDurationSec,
+            includedVoiceoverOps: mtp.includedVoiceoverOps,
+            allowPaidOverage: mtp.allowPaidOverage,
+            pointsPerImage: mtp.pointsPerImage,
+            pointsPerStory: mtp.pointsPerStory,
+            pointsPerReel: mtp.pointsPerReel,
+            pointsPerVideoMinute: mtp.pointsPerVideoMinute,
+            pricePerPointMinor: mtp.pricePerPointMinor,
+            currency: 'IRR_TOMAN',
+            watermarkRemovalAllowed: mtp.watermarkRemovalAllowed,
+          },
+          update: {},
+        });
+      }
+
+      for (const plan of DEFAULT_SUBSCRIPTION_PLAN_CONFIGS) {
+        await this.prisma.subscriptionPlanConfig.upsert({
+          where: { tierCode: plan.tierCode },
+          create: {
+            tierCode: plan.tierCode,
+            displayName: plan.displayName,
+            description: plan.description,
+            priceIrrMinor: plan.priceIrrMinor,
+            priceUsdCents: plan.priceUsdCents,
+            durationDays: plan.durationDays,
+            chatDailyLimit: plan.chatDailyLimit,
+            apiRpmLimit: plan.apiRpmLimit,
+            marketingEnabled: plan.marketingEnabled,
+            codeStudioEnabled: plan.codeStudioEnabled,
+            allowedModelCodes: plan.allowedModelCodes,
+            features: plan.features,
+            isActive: plan.isActive,
+          },
+          update: {},
+        });
+      }
+
+      await this.prisma.routingPolicy.upsert({
+        where: { code: DEFAULT_ROUTING_POLICY.code },
+        create: {
+          code: DEFAULT_ROUTING_POLICY.code,
+          strategy: DEFAULT_ROUTING_POLICY.strategy,
+          primaryModelCode: DEFAULT_ROUTING_POLICY.primaryModelCode,
+          fallbackModelCodes: DEFAULT_ROUTING_POLICY.fallbackModelCodes,
+          providerPriority: DEFAULT_ROUTING_POLICY.providerPriority,
+          timeoutMs: DEFAULT_ROUTING_POLICY.timeoutMs,
+          maxRetries: DEFAULT_ROUTING_POLICY.maxRetries,
+          circuitBreakerThreshold: DEFAULT_ROUTING_POLICY.circuitBreakerThreshold,
+          allowCrossProviderFallback: DEFAULT_ROUTING_POLICY.allowCrossProviderFallback,
+        },
+        update: {},
+      });
+
+      for (const cfg of DEFAULT_SYSTEM_CONFIGS) {
+        await this.prisma.systemConfig.upsert({
+          where: { key: cfg.key },
+          create: {
+            key: cfg.key,
+            category: cfg.category,
+            valueJson: cfg.valueJson as Prisma.InputJsonValue,
+            description: cfg.description,
+            isSensitive: cfg.isSensitive,
+          },
+          update: {},
+        });
+      }
     });
   }
 
@@ -931,23 +1555,37 @@ export class PrismaDataStore implements DataStore {
   public findUserById(id: string) { return this.baseTx.findUserById(id); }
   public listUsers(limit: number) { return this.baseTx.listUsers(limit); }
   public createUser(input: Omit<UserEntity, 'id' | 'createdAt' | 'updatedAt'>) { return this.baseTx.createUser(input); }
-  public updateUser(id: string, patch: Partial<Pick<UserEntity, 'displayName' | 'locale' | 'isActive'>>) { return this.baseTx.updateUser(id, patch); }
+  public updateUser(id: string, patch: Parameters<StorageTx['updateUser']>[1]) { return this.baseTx.updateUser(id, patch); }
   public assignRoleToUser(userId: string, roleCode: string) { return this.baseTx.assignRoleToUser(userId, roleCode); }
+  public replaceUserRoles(userId: string, roleCodes: string[]) { return this.baseTx.replaceUserRoles(userId, roleCodes); }
   public getUserRoleCodes(userId: string) { return this.baseTx.getUserRoleCodes(userId); }
   public getUserPermissionCodes(userId: string) { return this.baseTx.getUserPermissionCodes(userId); }
+  public listRolesWithPermissions() { return this.baseTx.listRolesWithPermissions(); }
   public createSession(input: Omit<SessionEntity, 'id' | 'createdAt'>) { return this.baseTx.createSession(input); }
   public findSessionByTokenHash(tokenHash: string) { return this.baseTx.findSessionByTokenHash(tokenHash); }
   public revokeSession(id: string, revokedAt: Date) { return this.baseTx.revokeSession(id, revokedAt); }
+  public revokeAllUserSessions(userId: string, revokedAt: Date) { return this.baseTx.revokeAllUserSessions(userId, revokedAt); }
   public createApiKey(input: Omit<ApiKeyEntity, 'id' | 'createdAt' | 'updatedAt'>) { return this.baseTx.createApiKey(input); }
   public listApiKeysByUser(userId: string) { return this.baseTx.listApiKeysByUser(userId); }
+  public listAllApiKeys() { return this.baseTx.listAllApiKeys(); }
   public findApiKeyById(id: string) { return this.baseTx.findApiKeyById(id); }
   public findApiKeyByHash(keyHash: string) { return this.baseTx.findApiKeyByHash(keyHash); }
   public updateApiKey(id: string, patch: Parameters<StorageTx['updateApiKey']>[1]) { return this.baseTx.updateApiKey(id, patch); }
   public listActiveModels() { return this.baseTx.listActiveModels(); }
+  public listAllModels() { return this.baseTx.listAllModels(); }
   public findModelByCode(code: string) { return this.baseTx.findModelByCode(code); }
   public findModelById(id: string) { return this.baseTx.findModelById(id); }
   public findActivePricingByModelId(modelId: string) { return this.baseTx.findActivePricingByModelId(modelId); }
+  public createModelWithPricing(input: Parameters<StorageTx['createModelWithPricing']>[0]) { return this.baseTx.createModelWithPricing(input); }
+  public updateModel(id: string, patch: Parameters<StorageTx['updateModel']>[1]) { return this.baseTx.updateModel(id, patch); }
+  public upsertModelPricing(modelId: string, pricing: Parameters<StorageTx['upsertModelPricing']>[1]) { return this.baseTx.upsertModelPricing(modelId, pricing); }
   public listProviders() { return this.baseTx.listProviders(); }
+  public findProviderById(id: string) { return this.baseTx.findProviderById(id); }
+  public findProviderByCode(code: string) { return this.baseTx.findProviderByCode(code); }
+  public upsertProvider(input: Parameters<StorageTx['upsertProvider']>[0]) { return this.baseTx.upsertProvider(input); }
+  public updateProvider(id: string, patch: Parameters<StorageTx['updateProvider']>[1]) { return this.baseTx.updateProvider(id, patch); }
+  public listProviderModels(providerId?: string) { return this.baseTx.listProviderModels(providerId); }
+  public upsertProviderModel(input: Parameters<StorageTx['upsertProviderModel']>[0]) { return this.baseTx.upsertProviderModel(input); }
   public createWalletWithAccounts(userId: string, currency: CurrencyUnit) { return this.baseTx.createWalletWithAccounts(userId, currency); }
   public findWalletByUserId(userId: string, currency: CurrencyUnit) { return this.baseTx.findWalletByUserId(userId, currency); }
   public lockWalletById(walletId: string) { return this.baseTx.lockWalletById(walletId); }
@@ -1006,4 +1644,34 @@ export class PrismaDataStore implements DataStore {
   public createCodeStudioRunRecord(input: Parameters<StorageTx['createCodeStudioRunRecord']>[0]) { return this.baseTx.createCodeStudioRunRecord(input); }
   public listCodeStudioRunsByUser(userId: string, since?: Date, limit?: number) { return this.baseTx.listCodeStudioRunsByUser(userId, since, limit); }
   public listCodeStudioRunsByWorkspace(workspaceId: string, limit?: number) { return this.baseTx.listCodeStudioRunsByWorkspace(workspaceId, limit); }
+  public listMarketingTierPolicies() { return this.baseTx.listMarketingTierPolicies(); }
+  public findMarketingTierPolicy(tierCode: SubscriptionTierCode) { return this.baseTx.findMarketingTierPolicy(tierCode); }
+  public updateMarketingTierPolicy(tierCode: SubscriptionTierCode, patch: Parameters<StorageTx['updateMarketingTierPolicy']>[1]) { return this.baseTx.updateMarketingTierPolicy(tierCode, patch); }
+  public findUserWatermarkPreference(userId: string) { return this.baseTx.findUserWatermarkPreference(userId); }
+  public upsertUserWatermarkPreference(userId: string, patch: Parameters<StorageTx['upsertUserWatermarkPreference']>[1]) { return this.baseTx.upsertUserWatermarkPreference(userId, patch); }
+  public createMarketingCampaign(input: Parameters<StorageTx['createMarketingCampaign']>[0]) { return this.baseTx.createMarketingCampaign(input); }
+  public findMarketingCampaignById(id: string) { return this.baseTx.findMarketingCampaignById(id); }
+  public listMarketingCampaignsByUser(userId: string, limit?: number) { return this.baseTx.listMarketingCampaignsByUser(userId, limit); }
+  public updateMarketingCampaign(id: string, patch: Parameters<StorageTx['updateMarketingCampaign']>[1]) { return this.baseTx.updateMarketingCampaign(id, patch); }
+  public deleteMarketingCampaign(id: string) { return this.baseTx.deleteMarketingCampaign(id); }
+  public createMarketingAsset(input: Parameters<StorageTx['createMarketingAsset']>[0]) { return this.baseTx.createMarketingAsset(input); }
+  public findMarketingAssetById(id: string) { return this.baseTx.findMarketingAssetById(id); }
+  public listMarketingAssetsByCampaign(campaignId: string) { return this.baseTx.listMarketingAssetsByCampaign(campaignId); }
+  public listMarketingAssetsByUser(userId: string, limit?: number) { return this.baseTx.listMarketingAssetsByUser(userId, limit); }
+  public updateMarketingAsset(id: string, patch: Parameters<StorageTx['updateMarketingAsset']>[1]) { return this.baseTx.updateMarketingAsset(id, patch); }
+  public listAllRequests(limit?: number) { return this.baseTx.listAllRequests(limit); }
+  public listAllUsageRecords(limit?: number) { return this.baseTx.listAllUsageRecords(limit); }
+  public listAllUserSubscriptions() { return this.baseTx.listAllUserSubscriptions(); }
+  public listAllVoiceUsageRecords(limit?: number) { return this.baseTx.listAllVoiceUsageRecords(limit); }
+  public listAllMediaGenerations(limit?: number) { return this.baseTx.listAllMediaGenerations(limit); }
+  public listAllMarketingCampaigns(limit?: number) { return this.baseTx.listAllMarketingCampaigns(limit); }
+  public listAllMarketingAssets(limit?: number) { return this.baseTx.listAllMarketingAssets(limit); }
+  public listSubscriptionPlanConfigs() { return this.baseTx.listSubscriptionPlanConfigs(); }
+  public findSubscriptionPlanConfig(tierCode: SubscriptionTierCode) { return this.baseTx.findSubscriptionPlanConfig(tierCode); }
+  public updateSubscriptionPlanConfig(tierCode: SubscriptionTierCode, patch: Parameters<StorageTx['updateSubscriptionPlanConfig']>[1]) { return this.baseTx.updateSubscriptionPlanConfig(tierCode, patch); }
+  public findRoutingPolicy(code: string) { return this.baseTx.findRoutingPolicy(code); }
+  public upsertRoutingPolicy(input: Parameters<StorageTx['upsertRoutingPolicy']>[0]) { return this.baseTx.upsertRoutingPolicy(input); }
+  public listSystemConfigs() { return this.baseTx.listSystemConfigs(); }
+  public findSystemConfig(key: string) { return this.baseTx.findSystemConfig(key); }
+  public upsertSystemConfig(input: Parameters<StorageTx['upsertSystemConfig']>[0]) { return this.baseTx.upsertSystemConfig(input); }
 }

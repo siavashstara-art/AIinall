@@ -863,7 +863,7 @@ export const CodeStudioScreen: React.FC<CodeStudioScreenProps> = ({
         </Surface>
       )}
 
-      {bannerError && <NoticeBanner title={t.chat.statusError} body={bannerError} tone="danger" />}
+      {bannerError && <NoticeBanner title={t.chat.statusError} body={bannerError} tone="caution" />}
       {bannerSuccess && <NoticeBanner title={t.saved} body={bannerSuccess} tone="info" />}
 
       {/* Main 12-Column Responsive IDE Layout */}
@@ -1083,7 +1083,7 @@ export const CodeStudioScreen: React.FC<CodeStudioScreenProps> = ({
                   <NoticeBanner
                     title="GitHub OAuth"
                     body={cs.githubNotConfigured}
-                    tone="warning"
+                    tone="caution"
                   />
                 ) : !entitlement.github.connected ? (
                   <Button variant="primary" size="sm" onClick={() => void handleConnectGitHub()} className="w-full">
