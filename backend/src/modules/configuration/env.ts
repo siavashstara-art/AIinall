@@ -24,6 +24,29 @@ const envSchema = z.object({
   OPENAI_COMPAT_API_KEY: z.string().optional(),
   OPENAI_COMPAT_MODEL: z.string().optional(),
   OPENAI_COMPAT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).optional(),
+  // Independent OpenRouter gateway configuration (server-side only)
+  OPENROUTER_ENABLED: z.string().optional(),
+  OPENROUTER_API_KEY: z.string().optional(),
+  OPENROUTER_BASE_URL: z.string().optional(),
+  OPENROUTER_DEFAULT_MODEL: z.string().optional(),
+  OPENROUTER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).optional(),
+  OPENROUTER_HTTP_REFERER: z.string().optional(),
+  OPENROUTER_APP_TITLE: z.string().optional(),
+  OPENROUTER_AUTO_ROUTER_ENABLED: z.string().optional(),
+  OPENROUTER_BYOK_ENABLED: z.string().optional(),
+  OPENROUTER_BYOK_MONTHLY_FREE_USD_CENTS: z.coerce.number().int().min(0).optional(),
+  OPENROUTER_BYOK_FEE_BPS: z.coerce.number().int().min(0).max(5000).optional(),
+  OPENROUTER_BYOK_ENCRYPTION_SECRET: z.string().optional(),
+  OPENROUTER_ZDR_REQUIRED: z.string().optional(),
+  OPENROUTER_DATA_COLLECTION: z.enum(['allow', 'deny']).optional(),
+  OPENROUTER_PROVIDER_ORDER: z.string().optional(),
+  OPENROUTER_ALLOWED_PROVIDERS: z.string().optional(),
+  OPENROUTER_IGNORED_PROVIDERS: z.string().optional(),
+  OPENROUTER_MODEL_CACHE_TTL_MS: z.coerce.number().int().min(1000).max(86_400_000).optional(),
+  // Optional stale request sweeper tuning
+  SWEEPER_INTERVAL_MS: z.coerce.number().int().min(5000).max(3_600_000).optional(),
+  SWEEPER_PRE_DISPATCH_STALE_MS: z.coerce.number().int().min(1000).max(86_400_000).optional(),
+  SWEEPER_IN_FLIGHT_DEADLINE_MS: z.coerce.number().int().min(1000).max(86_400_000).optional(),
 });
 
 export interface GeminiProviderConfig {
@@ -42,6 +65,27 @@ export interface OpenAICompatibleProviderConfig {
   timeoutMs: number;
 }
 
+export interface OpenRouterProviderConfig {
+  enabled: boolean;
+  apiKey: string | undefined;
+  baseUrl: string;
+  defaultModel: string | undefined;
+  timeoutMs: number;
+  httpReferer: string | undefined;
+  appTitle: string | undefined;
+  autoRouterEnabled: boolean;
+  byokEnabled: boolean;
+  byokMonthlyFreeUsdCents: number;
+  byokFeeBps: number;
+  byokEncryptionSecret: string | undefined;
+  zdrRequired: boolean;
+  dataCollection: 'allow' | 'deny';
+  providerOrder: string[];
+  allowedProviders: string[];
+  ignoredProviders: string[];
+  modelCacheTtlMs: number;
+}
+
 export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
@@ -56,6 +100,12 @@ export interface AppConfig {
   providers: {
     gemini: GeminiProviderConfig;
     openaiCompatible: OpenAICompatibleProviderConfig;
+    openrouter: OpenRouterProviderConfig;
+  };
+  sweeper: {
+    intervalMs: number;
+    preDispatchStaleMs: number;
+    inFlightDeadlineMs: number;
   };
 }
 
@@ -115,6 +165,20 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
     Boolean(openAiBaseUrl || openAiApiKey || openAiModel),
   );
 
+  const parseCsvSlugs = (raw: string | undefined): string[] =>
+    raw
+      ? raw
+          .split(',')
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0)
+      : [];
+
+  const openRouterApiKey = sanitizeOptionalString(data.OPENROUTER_API_KEY);
+  const openRouterEnabled = parseOptionalBoolean(
+    data.OPENROUTER_ENABLED,
+    Boolean(openRouterApiKey),
+  );
+
   return {
     nodeEnv: data.NODE_ENV,
     port: data.PORT,
@@ -141,6 +205,31 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
         defaultModel: openAiModel,
         timeoutMs: data.OPENAI_COMPAT_TIMEOUT_MS ?? 30000,
       },
+      openrouter: {
+        enabled: openRouterEnabled,
+        apiKey: openRouterApiKey,
+        baseUrl: sanitizeOptionalString(data.OPENROUTER_BASE_URL) ?? 'https://openrouter.ai/api/v1',
+        defaultModel: sanitizeOptionalString(data.OPENROUTER_DEFAULT_MODEL),
+        timeoutMs: data.OPENROUTER_TIMEOUT_MS ?? 30000,
+        httpReferer: sanitizeOptionalString(data.OPENROUTER_HTTP_REFERER),
+        appTitle: sanitizeOptionalString(data.OPENROUTER_APP_TITLE) ?? 'AIinALL',
+        autoRouterEnabled: parseOptionalBoolean(data.OPENROUTER_AUTO_ROUTER_ENABLED, false),
+        byokEnabled: parseOptionalBoolean(data.OPENROUTER_BYOK_ENABLED, false),
+        byokMonthlyFreeUsdCents: data.OPENROUTER_BYOK_MONTHLY_FREE_USD_CENTS ?? 2_500_000,
+        byokFeeBps: data.OPENROUTER_BYOK_FEE_BPS ?? 500,
+        byokEncryptionSecret: sanitizeOptionalString(data.OPENROUTER_BYOK_ENCRYPTION_SECRET),
+        zdrRequired: parseOptionalBoolean(data.OPENROUTER_ZDR_REQUIRED, false),
+        dataCollection: data.OPENROUTER_DATA_COLLECTION ?? 'deny',
+        providerOrder: parseCsvSlugs(data.OPENROUTER_PROVIDER_ORDER),
+        allowedProviders: parseCsvSlugs(data.OPENROUTER_ALLOWED_PROVIDERS),
+        ignoredProviders: parseCsvSlugs(data.OPENROUTER_IGNORED_PROVIDERS),
+        modelCacheTtlMs: data.OPENROUTER_MODEL_CACHE_TTL_MS ?? 3_600_000,
+      },
+    },
+    sweeper: {
+      intervalMs: data.SWEEPER_INTERVAL_MS ?? 60_000,
+      preDispatchStaleMs: data.SWEEPER_PRE_DISPATCH_STALE_MS ?? 5 * 60_000,
+      inFlightDeadlineMs: data.SWEEPER_IN_FLIGHT_DEADLINE_MS ?? 2 * 60_000,
     },
   };
 }

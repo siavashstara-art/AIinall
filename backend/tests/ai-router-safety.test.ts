@@ -465,6 +465,19 @@ describe('AI Router Safety Repair — Script 1 Verification Suite', () => {
         async () => makeResponse('real-like-prov', modelCode, 'API key response ok', 'up-123', 40, 20),
       );
       ctx.services.providers.register(adapter);
+      await store.upsertModelRoute({
+        modelId: targetModel.model.id,
+        providerCode: 'real-like-prov',
+        upstreamModelId: modelCode,
+        priority: 1,
+        enabled: true,
+        providerInputCost: null,
+        providerOutputCost: null,
+        providerCostCurrency: null,
+        visibleToCustomers: true,
+        executable: true,
+        commerciallyApprovedAt: new Date(),
+      });
 
       const createdKey = await ctx.services.apiKeys.createKey(
         user.user.id,

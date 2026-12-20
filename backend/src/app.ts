@@ -35,6 +35,12 @@ import {
   OpenAICompatibleProviderAdapter,
   getOpenAICompatibleConfigStatus,
 } from './modules/providers/openai-compatible-adapter.js';
+import {
+  OpenRouterProviderAdapter,
+  getOpenRouterConfigStatus,
+} from './modules/providers/openrouter-adapter.js';
+import { OpenRouterCatalogService } from './modules/providers/openrouter-catalog.js';
+import { registerOpenRouterRoutes } from './modules/providers/openrouter-routes.js';
 import { registerRoutingRoutes, RoutingOrchestratorService } from './modules/routing/index.js';
 import { StaleRequestSweeper } from './modules/routing/sweeper.js';
 import { registerUsageRoutes, UsageService } from './modules/usage/index.js';
@@ -42,6 +48,9 @@ import { registerUsersRoutes, UsersService } from './modules/users/index.js';
 import { registerVoiceQuotaRoutes } from './modules/voice-quotas/routes.js';
 import { VoiceQuotaService } from './modules/voice-quotas/service.js';
 import { registerWalletRoutes, WalletService } from './modules/wallet/index.js';
+import { registerSubscriptionRoutes } from './modules/subscriptions/routes.js';
+import { SubscriptionService } from './modules/subscriptions/service.js';
+import { ZarinpalPaymentAdapter } from './modules/subscriptions/zarinpal-adapter.js';
 
 export interface BackendContainer {
   app: FastifyInstance;
@@ -64,6 +73,8 @@ export interface BackendContainer {
     mediaEntitlements: MediaEntitlementService;
     codeStudio: CodeStudioService;
     admin: AdminControlCenterService;
+    subscriptions: SubscriptionService;
+    openrouterCatalog: OpenRouterCatalogService;
   };
 }
 
@@ -118,7 +129,7 @@ export async function buildBackendApp(options?: {
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Correlation-Id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'Idempotency-Key', 'X-Correlation-Id'],
   });
 
   await app.register(cookie, {
@@ -229,10 +240,57 @@ export async function buildBackendApp(options?: {
     );
   }
 
+  const openRouterCatalog = new OpenRouterCatalogService({
+    cacheTtlMs: config.providers.openrouter.modelCacheTtlMs,
+  });
+  const openRouterStatus = getOpenRouterConfigStatus({
+    enabled: config.providers.openrouter.enabled,
+    apiKey: config.providers.openrouter.apiKey,
+    baseUrl: config.providers.openrouter.baseUrl,
+    defaultModel: config.providers.openrouter.defaultModel,
+    requireHttps: config.nodeEnv === 'production',
+    zdrRequired: config.providers.openrouter.zdrRequired,
+    dataCollection: config.providers.openrouter.dataCollection,
+  });
+  providers.registerConfigStatus(openRouterStatus);
+  if (openRouterStatus.ready && config.providers.openrouter.apiKey) {
+    providers.register(
+      new OpenRouterProviderAdapter({
+        apiKey: config.providers.openrouter.apiKey,
+        baseUrl: config.providers.openrouter.baseUrl,
+        defaultModel: config.providers.openrouter.defaultModel,
+        timeoutMs: config.providers.openrouter.timeoutMs,
+        enabled: true,
+        requireHttps: config.nodeEnv === 'production',
+        httpReferer: config.providers.openrouter.httpReferer,
+        appTitle: config.providers.openrouter.appTitle,
+        autoRouterEnabled: config.providers.openrouter.autoRouterEnabled,
+        defaultRouting: {
+          data_collection: config.providers.openrouter.dataCollection,
+          ...(config.providers.openrouter.zdrRequired ? { zdr: true } : {}),
+          ...(config.providers.openrouter.providerOrder.length > 0
+            ? { order: config.providers.openrouter.providerOrder }
+            : {}),
+          ...(config.providers.openrouter.allowedProviders.length > 0
+            ? { only: config.providers.openrouter.allowedProviders }
+            : {}),
+          ...(config.providers.openrouter.ignoredProviders.length > 0
+            ? { ignore: config.providers.openrouter.ignoredProviders }
+            : {}),
+        },
+      }),
+    );
+  }
+
   const routing = new RoutingOrchestratorService(store, models, ledger, providers, audit);
-  const sweeper = new StaleRequestSweeper(store, ledger, audit);
+  const sweeper = new StaleRequestSweeper(store, ledger, audit, {
+    preDispatchStaleMs: config.sweeper.preDispatchStaleMs,
+    inFlightDeadlineMs: config.sweeper.inFlightDeadlineMs,
+    onLogInfo: (msg, meta) => app.log.info(meta ?? {}, `[stale-sweeper] ${msg}`),
+    onLogError: (msg, meta) => app.log.error(meta ?? {}, `[stale-sweeper] ${msg}`),
+  });
   app.addHook('onClose', async () => {
-    sweeper.stop();
+    await sweeper.stopAndDrain();
   });
   const usage = new UsageService(store);
   const apiKeys = new ApiKeysService(store, audit, config);
@@ -271,7 +329,20 @@ export async function buildBackendApp(options?: {
     authService: auth,
     authzService: authz,
   });
-  registerHealthRoutes(app, store, providers);
+
+  const zarinpalSandbox = new ZarinpalPaymentAdapter({ isSandbox: true });
+  const subscriptions = new SubscriptionService(store, ledger, audit, [zarinpalSandbox]);
+
+  registerSubscriptionRoutes(app, subscriptions, auth, authz);
+  registerOpenRouterRoutes(app, {
+    store,
+    providers,
+    catalog: openRouterCatalog,
+    openRouterConfig: config.providers.openrouter,
+    authService: auth,
+    authzService: authz,
+  });
+  registerHealthRoutes(app, store, providers, sweeper);
 
   return {
     app,
@@ -294,6 +365,8 @@ export async function buildBackendApp(options?: {
       mediaEntitlements,
       codeStudio,
       admin,
+      subscriptions,
+      openrouterCatalog: openRouterCatalog,
     },
   };
 }

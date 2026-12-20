@@ -5,7 +5,7 @@ import type { AuditLogService } from '../audit-logs/service.js';
 import type { AuthenticationService } from '../authentication/service.js';
 import type { AuthorizationService } from '../authorization/service.js';
 import { AppError, type ErrorCode } from '../configuration/errors.js';
-import { PERMISSION_CODES } from '../database/seeds.js';
+import { DEFAULT_ROUTING_POLICY, PERMISSION_CODES } from '../database/seeds.js';
 import type {
   DataStore,
   MeteringStatus,
@@ -28,6 +28,7 @@ import {
   type ProviderMessage,
   type ProviderRegistry,
 } from '../providers/contracts.js';
+import { ProviderCircuitBreaker, type ProviderCircuitSnapshot } from './circuit-breaker.js';
 
 const chatInputSchema = z.object({
   idempotencyKey: z.string().min(8).max(128).optional(),
@@ -98,6 +99,8 @@ export interface RoutedExecutionInput {
   maxRetries?: number;
   /** Total wall-clock budget for all attempts (retries + fallback). Defaults to 30000ms. */
   totalDeadlineMs?: number;
+  /** Optional circuit breaker threshold override (typically from active RoutingPolicy). */
+  circuitBreakerThreshold?: number;
   /** Optional internal logger for non-fatal telemetry/audit bookkeeping failures. */
   onLogError?: (message: string, meta?: Record<string, unknown>) => void;
   /** Optional acquisition cost rates (per 1M tokens) per provider for truthful attempt costing. */
@@ -277,6 +280,7 @@ export function prepareSseHeaders(reply: FastifyReply, correlationId: string): v
 
 export class RoutingOrchestratorService {
   private readonly recentTelemetry: RouterExecutionTelemetry[] = [];
+  private readonly circuitBreaker: ProviderCircuitBreaker;
 
   constructor(
     private readonly store: DataStore,
@@ -284,7 +288,19 @@ export class RoutingOrchestratorService {
     private readonly ledger: LedgerService,
     private readonly providers: ProviderRegistry,
     private readonly audit: AuditLogService,
-  ) {}
+    circuitBreaker?: ProviderCircuitBreaker,
+  ) {
+    this.circuitBreaker =
+      circuitBreaker ?? new ProviderCircuitBreaker({ sharedStore: store });
+  }
+
+  public getCircuitBreaker(): ProviderCircuitBreaker {
+    return this.circuitBreaker;
+  }
+
+  public getCircuitStates(): ProviderCircuitSnapshot[] {
+    return this.circuitBreaker.getAllSnapshots();
+  }
 
   public getRecentTelemetry(limit = 50): RouterExecutionTelemetry[] {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
@@ -509,6 +525,32 @@ export class RoutingOrchestratorService {
         break;
       }
 
+      const primaryGate = this.circuitBreaker.beforeRequest(primary.providerCode);
+      if (!primaryGate.allowed) {
+        lastError = classifyProviderError(
+          new Error(
+            `Circuit breaker is ${primaryGate.state} for provider "${primary.providerCode}" (retryAfterMs=${primaryGate.retryAfterMs}).`,
+          ),
+          primary.providerCode,
+          [],
+          {
+            upstreamModelId: primaryModel,
+            dispatched: false,
+            retryAfterMs: primaryGate.retryAfterMs,
+          },
+        );
+        // Ensure circuit-open synthetic error is explicitly eligible for independent fallback without retrying closed-out primary.
+        Object.assign(lastError, {
+          code: 'UPSTREAM_UNAVAILABLE',
+          retryable: false,
+          fallbackEligible: true,
+          outcomeUncertain: false,
+          dispatched: false,
+          httpStatus: 503,
+        });
+        break;
+      }
+
       attemptCount += 1;
       const attemptStartedAt = Date.now();
       const attemptId = await this.tryStartAttempt({
@@ -531,6 +573,7 @@ export class RoutingOrchestratorService {
           stream: false,
           signal: deadlineGuard.signal,
         });
+        this.circuitBreaker.recordSuccess(primary.providerCode);
 
         const acqCost = computeAcquisitionCostMinor(
           response.usage.inputTokens,
@@ -594,6 +637,10 @@ export class RoutingOrchestratorService {
       } catch (err) {
         lastError = classifyProviderError(err, primary.providerCode, [], {
           upstreamModelId: primaryModel,
+        });
+        this.circuitBreaker.recordFailure(primary.providerCode, lastError, {
+          threshold: input.circuitBreakerThreshold,
+          isTrial: primaryGate.isTrial,
         });
         const attemptOutcome = lastError.outcomeUncertain
           ? 'UNCERTAIN'
@@ -723,6 +770,57 @@ export class RoutingOrchestratorService {
 
     // Attempt distinct independent fallback provider (single bounded call within remaining deadline)
     const fallbackModel = input.fallbackModelCode ?? fallbackAdapter.defaultModel ?? primaryModel;
+    if (!adapterSupportsModel(fallbackAdapter, fallbackModel)) {
+      const telemetry: RouterExecutionTelemetry = {
+        requestId: input.requestId,
+        correlationId: input.correlationId,
+        providerCode: primary.providerCode,
+        modelCode: primaryModel,
+        upstreamModelId: primaryErr.upstreamModelId ?? null,
+        latencyMs: Date.now() - startedAt,
+        attemptCount,
+        fallbackUsed: false,
+        fallbackFromProvider: null,
+        inputTokens: null,
+        outputTokens: null,
+        totalTokens: null,
+        meteringStatus: 'UNKNOWN',
+        estimatedCostMinor: null,
+        costStatus: 'UNKNOWN',
+        errorCode: 'UPSTREAM_BAD_REQUEST',
+        succeeded: false,
+        recordedAt: new Date().toISOString(),
+      };
+      await this.recordTelemetry(telemetry, input.actorUserId ?? null, input.onTelemetry, input.onLogError);
+      throw new AppError(
+        400,
+        'UPSTREAM_BAD_REQUEST',
+        `Fallback provider "${fallbackAdapter.providerCode}" does not support model "${fallbackModel}".`,
+        {
+          primaryProviderCode: primary.providerCode,
+          fallbackProviderCode: fallbackAdapter.providerCode,
+          fallbackModelCode: fallbackModel,
+          attemptCount,
+          fallbackConfigured: false,
+        },
+      );
+    }
+    const fallbackGate = this.circuitBreaker.beforeRequest(fallbackAdapter.providerCode);
+    if (!fallbackGate.allowed) {
+      throw new AppError(
+        503,
+        'UPSTREAM_UNAVAILABLE',
+        `Primary provider "${primary.providerCode}" failed (${primaryErr.code}) and fallback "${fallbackAdapter.providerCode}" circuit breaker is ${fallbackGate.state}.`,
+        {
+          primaryProviderCode: primary.providerCode,
+          primaryErrorCode: primaryErr.code,
+          fallbackProviderCode: fallbackAdapter.providerCode,
+          fallbackCircuitState: fallbackGate.state,
+          attemptCount,
+          outcomeUncertain: primaryErr.outcomeUncertain,
+        },
+      );
+    }
     attemptCount += 1;
     const fallbackStartedAt = Date.now();
     const fallbackAttemptId = await this.tryStartAttempt({
@@ -745,6 +843,7 @@ export class RoutingOrchestratorService {
         stream: false,
         signal: fallbackDeadline.signal,
       });
+      this.circuitBreaker.recordSuccess(fallbackAdapter.providerCode);
 
       const acqCost = computeAcquisitionCostMinor(
         response.usage.inputTokens,
@@ -808,6 +907,10 @@ export class RoutingOrchestratorService {
     } catch (fallbackRawErr) {
       const fallbackErr = classifyProviderError(fallbackRawErr, fallbackAdapter.providerCode, [], {
         upstreamModelId: fallbackModel,
+      });
+      this.circuitBreaker.recordFailure(fallbackAdapter.providerCode, fallbackErr, {
+        threshold: input.circuitBreakerThreshold,
+        isTrial: fallbackGate.isTrial,
       });
       await this.tryFinishAttempt(
         fallbackAttemptId,
@@ -1031,15 +1134,15 @@ export class RoutingOrchestratorService {
     const existing = await this.store.findRoutingPolicy('default');
     if (existing) return existing;
     return this.store.upsertRoutingPolicy({
-      code: 'default',
-      strategy: 'AVAILABILITY_AWARE',
-      primaryModelCode: 'gpt-4o-mini',
-      fallbackModelCodes: ['gemini-2.5-flash', 'deepseek-v3'],
-      providerPriority: ['openai', 'anthropic', 'google', 'deepseek'],
-      timeoutMs: 30000,
-      maxRetries: 2,
-      circuitBreakerThreshold: 5,
-      allowCrossProviderFallback: true,
+      code: DEFAULT_ROUTING_POLICY.code,
+      strategy: DEFAULT_ROUTING_POLICY.strategy,
+      primaryModelCode: DEFAULT_ROUTING_POLICY.primaryModelCode,
+      fallbackModelCodes: [...DEFAULT_ROUTING_POLICY.fallbackModelCodes],
+      providerPriority: [...DEFAULT_ROUTING_POLICY.providerPriority],
+      timeoutMs: DEFAULT_ROUTING_POLICY.timeoutMs,
+      maxRetries: DEFAULT_ROUTING_POLICY.maxRetries,
+      circuitBreakerThreshold: DEFAULT_ROUTING_POLICY.circuitBreakerThreshold,
+      allowCrossProviderFallback: DEFAULT_ROUTING_POLICY.allowCrossProviderFallback,
       updatedByUserId: null,
     });
   }
@@ -1096,9 +1199,62 @@ export class RoutingOrchestratorService {
   }
 
   /**
-   * Resolves ordered candidate routes from model_routes (if configured for this model),
+   * Resolves route eligibility strictly fail-closed:
+   * Only routes in model_routes with enabled=true, executable=true,
+   * commerciallyApprovedAt!=null, and a ready adapter supporting upstreamModelId are dispatchable.
+   */
+  public async resolveRouteEligibilityForModel(
+    modelId: string,
+    modelCode: string,
+  ): Promise<{
+    approvedRoutes: Array<{
+      providerCode: string;
+      upstreamModelId: string;
+      priority: number;
+      providerInputCost: bigint | null;
+      providerOutputCost: bigint | null;
+      providerCostCurrency: string | null;
+      commerciallyApproved: boolean;
+    }>;
+    hasReadyUnapprovedRoute: boolean;
+  }> {
+    const dbRoutes = await this.store.listRoutesByModelId(modelId);
+    const approvedRoutes = [];
+    let hasReadyUnapprovedRoute = false;
+
+    if (dbRoutes.length > 0) {
+      for (const route of dbRoutes) {
+        if (!route.enabled) continue;
+        const adapter = this.providers.getReadyAdapter(route.providerCode);
+        if (!adapter) continue;
+        if (!adapterSupportsModel(adapter, route.upstreamModelId)) continue;
+        if (!route.executable || route.commerciallyApprovedAt === null) {
+          hasReadyUnapprovedRoute = true;
+          continue;
+        }
+        approvedRoutes.push({
+          providerCode: route.providerCode,
+          upstreamModelId: route.upstreamModelId,
+          priority: route.priority,
+          providerInputCost: route.providerInputCost,
+          providerOutputCost: route.providerOutputCost,
+          providerCostCurrency: route.providerCostCurrency,
+          commerciallyApproved: true,
+        });
+      }
+      return { approvedRoutes, hasReadyUnapprovedRoute };
+    }
+
+    // Fail closed when no explicit model_routes rows exist: never dispatch unapproved routes implicitly.
+    const hasReadyAdapter = this.providers
+      .listReadyAdapters()
+      .some((adapter) => adapterSupportsModel(adapter, modelCode));
+    return { approvedRoutes: [], hasReadyUnapprovedRoute: hasReadyAdapter };
+  }
+
+  /**
+   * Resolves ordered commercially approved executable routes from model_routes,
    * verifying each route has a ready adapter that explicitly supports the upstream model ID.
-   * Never silently falls back to an adapter's default model.
    */
   public async resolveExecutableRoutesForModel(
     modelId: string,
@@ -1114,40 +1270,78 @@ export class RoutingOrchestratorService {
       commerciallyApproved: boolean;
     }>
   > {
-    const dbRoutes = await this.store.listRoutesByModelId(modelId);
-    if (dbRoutes.length > 0) {
-      const eligible = [];
-      for (const route of dbRoutes) {
-        if (!route.enabled) continue;
-        const adapter = this.providers.getReadyAdapter(route.providerCode);
-        if (!adapter) continue;
-        if (!adapterSupportsModel(adapter, route.upstreamModelId)) continue;
-        eligible.push({
-          providerCode: route.providerCode,
-          upstreamModelId: route.upstreamModelId,
-          priority: route.priority,
-          providerInputCost: route.providerInputCost,
-          providerOutputCost: route.providerOutputCost,
-          providerCostCurrency: route.providerCostCurrency,
-          commerciallyApproved: route.commerciallyApprovedAt !== null,
-        });
+    const { approvedRoutes } = await this.resolveRouteEligibilityForModel(modelId, modelCode);
+    return approvedRoutes;
+  }
+
+  /**
+   * Returns non-secret route availability metrics across all configured model_routes.
+   * Excludes internal provider costs and credentials.
+   */
+  public async getRouteAvailability(): Promise<{
+    totalRoutes: number;
+    enabledRoutes: number;
+    executableRoutes: number;
+    approvedRoutes: number;
+    byProvider: Array<{
+      providerCode: string;
+      totalRoutes: number;
+      enabledRoutes: number;
+      executableRoutes: number;
+      approvedRoutes: number;
+    }>;
+  }> {
+    const routes = await this.store.listModelRoutes();
+    const byProviderMap = new Map<
+      string,
+      {
+        providerCode: string;
+        totalRoutes: number;
+        enabledRoutes: number;
+        executableRoutes: number;
+        approvedRoutes: number;
       }
-      return eligible;
+    >();
+    let enabledRoutes = 0;
+    let executableRoutes = 0;
+    let approvedRoutes = 0;
+
+    for (const r of routes) {
+      let bucket = byProviderMap.get(r.providerCode);
+      if (!bucket) {
+        bucket = {
+          providerCode: r.providerCode,
+          totalRoutes: 0,
+          enabledRoutes: 0,
+          executableRoutes: 0,
+          approvedRoutes: 0,
+        };
+        byProviderMap.set(r.providerCode, bucket);
+      }
+      bucket.totalRoutes += 1;
+      if (r.enabled) {
+        enabledRoutes += 1;
+        bucket.enabledRoutes += 1;
+      }
+      if (r.executable) {
+        executableRoutes += 1;
+        bucket.executableRoutes += 1;
+      }
+      if (r.enabled && r.executable && r.commerciallyApprovedAt !== null) {
+        approvedRoutes += 1;
+        bucket.approvedRoutes += 1;
+      }
     }
 
-    // No explicit model_routes rows seeded yet: match strictly by adapter explicit model support.
-    return this.providers
-      .listReadyAdapters()
-      .filter((adapter) => adapterSupportsModel(adapter, modelCode))
-      .map((adapter, idx) => ({
-        providerCode: adapter.providerCode,
-        upstreamModelId: adapter.supportedModelMap?.[modelCode] ?? modelCode,
-        priority: (idx + 1) * 100,
-        providerInputCost: null,
-        providerOutputCost: null,
-        providerCostCurrency: null,
-        commerciallyApproved: false,
-      }));
+    return {
+      totalRoutes: routes.length,
+      enabledRoutes,
+      executableRoutes,
+      approvedRoutes,
+      byProvider: [...byProviderMap.values()].sort((a, b) =>
+        a.providerCode.localeCompare(b.providerCode),
+      ),
+    };
   }
 }
 
@@ -1158,7 +1352,7 @@ export function registerRoutingRoutes(
   authService: AuthenticationService,
   authzService: AuthorizationService,
 ): void {
-  // Non-secret provider configuration & readiness status endpoint
+  // Non-secret provider configuration, readiness, route availability & circuit status endpoint
   app.get(
     '/api/v1/providers/status',
     {
@@ -1175,10 +1369,13 @@ export function registerRoutingRoutes(
         supportsStreaming: a.supportsStreaming,
         ready: true,
       }));
+      const routeAvailability = await orchestrator.getRouteAvailability();
       return {
         readyCount: readyProviders.length,
         providers: statuses,
         readyAdapters: readyProviders,
+        routeAvailability,
+        circuitStates: orchestrator.getCircuitStates(),
       };
     },
   );
@@ -1203,6 +1400,15 @@ export function registerRoutingRoutes(
       }
 
       const data = parsed.data;
+      if (data.stream === true) {
+        throw new AppError(
+          501,
+          'PROVIDER_NOT_CONNECTED',
+          'Streaming SSE responses are not enabled on /api/v1/chat. Retry with stream=false.',
+          { streamRequested: true },
+        );
+      }
+
       const imageCount = data.messages.filter((m) => m.hasImage).length;
       const estimatedInputTokens = estimateInputTokensDeterministic(
         data.messages.map((m) => m.text),
@@ -1261,10 +1467,19 @@ export function registerRoutingRoutes(
         );
       }
 
-      // Resolve eligible provider routes strictly from DB model_routes + adapter capability check.
-      const routes = await orchestrator.resolveExecutableRoutesForModel(model.id, model.code);
+      // Resolve eligible provider routes strictly fail-closed from DB model_routes + commercial approval + adapter capability check.
+      const { approvedRoutes: routes, hasReadyUnapprovedRoute } =
+        await orchestrator.resolveRouteEligibilityForModel(model.id, model.code);
       const primaryRoute = routes[0];
       if (!primaryRoute) {
+        if (hasReadyUnapprovedRoute) {
+          throw new AppError(
+            403,
+            'PROVIDER_NOT_APPROVED',
+            `Model "${model.code}" has a connected provider adapter, but no route is commercially approved and enabled for execution.`,
+            { modelCode: model.code },
+          );
+        }
         throw new AppError(
           503,
           'PROVIDER_NOT_CONNECTED',
@@ -1288,18 +1503,8 @@ export function registerRoutingRoutes(
         requiresVision: imageCount > 0,
       });
 
-      // Single-flight duplicate-dispatch protection: NEVER dispatch a second time for an already-submitted or finished request.
-      if (
-        replayed &&
-        [
-          'PROVIDER_SUBMITTED',
-          'STREAMING',
-          'COMPLETED',
-          'SETTLED',
-          'RELEASED',
-          'UNKNOWN_REQUIRES_RECONCILIATION',
-        ].includes(request.state)
-      ) {
+      // Single-flight duplicate-dispatch protection: NEVER dispatch a second time for ANY replayed idempotency key (including FUNDS_RESERVED races).
+      if (replayed) {
         return reply.status(409).send({
           error: {
             code: 'IDEMPOTENCY_CONFLICT',
@@ -1331,6 +1536,7 @@ export function registerRoutingRoutes(
           allowCrossProviderFallback: policy.allowCrossProviderFallback && Boolean(fallbackRoute),
           maxRetries: policy.maxRetries,
           totalDeadlineMs: policy.timeoutMs,
+          circuitBreakerThreshold: policy.circuitBreakerThreshold,
           providerAcquisitionCosts: Object.fromEntries(
             routes.map((r) => [
               r.providerCode,
@@ -1408,6 +1614,11 @@ export function registerRoutingRoutes(
           );
         } else {
           financialState = 'RECONCILIATION_REQUIRED';
+          await orchestrator.markProviderOutcomeUnknown(
+            request.id,
+            'Provider succeeded but pricing is missing; held for manual reconciliation.',
+            { actorUserId: req.auth!.userId, correlationId: req.correlationId },
+          );
         }
       } catch (settlementErr) {
         financialState = 'RECONCILIATION_REQUIRED';

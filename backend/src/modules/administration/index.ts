@@ -10,6 +10,7 @@ import type {
   SubscriptionTierCode,
 } from '../database/types.js';
 import type { LedgerService } from '../ledger/service.js';
+import { FinancialReconciliationService } from '../routing/reconciliation.js';
 import type { AdminControlCenterService } from './service.js';
 
 const bigintMinorSchema = z
@@ -149,6 +150,20 @@ const upsertProviderModelSchema = z.object({
   upstreamModelId: z.string().min(2).max(150),
   priority: z.number().int().min(1).max(1000).default(100),
   isEnabled: z.boolean().default(true),
+});
+
+const updateModelRouteApprovalSchema = z.object({
+  providerCode: z
+    .string()
+    .min(2)
+    .max(64)
+    .regex(/^[a-z0-9][a-z0-9._-]{1,63}$/i),
+  upstreamModelId: z.string().min(2).max(150),
+  enabled: z.boolean().optional(),
+  executable: z.boolean().optional(),
+  visibleToCustomers: z.boolean().optional(),
+  commerciallyApproved: z.boolean().optional(),
+  priority: z.number().int().min(1).max(1000).optional(),
 });
 
 const updateRoutingPolicySchema = z.object({
@@ -584,6 +599,26 @@ export function registerAdministrationRoutes(
     },
   );
 
+  app.patch(
+    '/api/v1/admin/models/:modelId/routes/approval',
+    {
+      preHandler: [
+        authService.authenticate,
+        authzService.requirePermission(PERMISSION_CODES.ADMIN_PROVIDERS_MANAGE),
+      ],
+    },
+    async (req) => {
+      const { modelId } = req.params as { modelId: string };
+      const parsed = updateModelRouteApprovalSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid model route approval payload.', {
+          issues: parsed.error.issues,
+        });
+      }
+      return adminService.updateModelRouteApproval(modelId, parsed.data, buildMeta(req));
+    },
+  );
+
   // 10. Routing Policy Administration (persisted & consumed by RoutingOrchestratorService)
   app.get(
     '/api/v1/admin/routing/policy',
@@ -754,6 +789,20 @@ export function registerAdministrationRoutes(
     },
     async () => {
       return ledger.generateReconciliationReport();
+    },
+  );
+
+  app.get(
+    '/api/v1/admin/reconciliation/deep',
+    {
+      preHandler: [
+        authService.authenticate,
+        authzService.requirePermission(PERMISSION_CODES.WALLET_RECONCILE),
+      ],
+    },
+    async () => {
+      const reconService = new FinancialReconciliationService(store, ledger);
+      return reconService.runDeepReconciliation();
     },
   );
 

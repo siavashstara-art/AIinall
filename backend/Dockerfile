@@ -1,15 +1,15 @@
-FROM node:22-alpine AS builder
+FROM oven/bun:1-alpine AS builder
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
-RUN npm ci --ignore-scripts
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --ignore-scripts
 
 COPY backend/prisma ./backend/prisma
-RUN npx prisma generate --schema=backend/prisma/schema.prisma
+RUN bunx prisma generate --schema=backend/prisma/schema.prisma
 
 COPY backend/tsconfig.json ./backend/tsconfig.json
 COPY backend/src ./backend/src
-RUN npx tsc -p backend/tsconfig.json
+RUN bunx tsc -p backend/tsconfig.json
 
 FROM node:22-alpine AS runner
 WORKDIR /app

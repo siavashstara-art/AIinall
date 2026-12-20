@@ -1458,6 +1458,98 @@ export class AdminControlCenterService {
     };
   }
 
+  public async updateModelRouteApproval(
+    modelId: string,
+    input: {
+      providerCode: string;
+      upstreamModelId: string;
+      enabled?: boolean;
+      executable?: boolean;
+      visibleToCustomers?: boolean;
+      commerciallyApproved?: boolean;
+      priority?: number;
+    },
+    meta: AdminActorMeta,
+  ) {
+    const model = await this.store.findModelById(modelId);
+    if (!model) throw new AppError(404, 'NOT_FOUND', 'Model not found.');
+
+    const existingRoutes = await this.store.listRoutesByModelId(model.id);
+    const existing = existingRoutes.find(
+      (r) =>
+        r.providerCode === input.providerCode &&
+        r.upstreamModelId === input.upstreamModelId,
+    );
+
+    const route = await this.store.runTransaction(async (tx) => {
+      const commerciallyApprovedAt =
+        input.commerciallyApproved !== undefined
+          ? input.commerciallyApproved
+            ? new Date()
+            : null
+          : (existing?.commerciallyApprovedAt ?? null);
+
+      const saved = await tx.upsertModelRoute({
+        modelId: model.id,
+        providerCode: input.providerCode,
+        upstreamModelId: input.upstreamModelId,
+        priority: input.priority ?? existing?.priority ?? 100,
+        enabled: input.enabled ?? existing?.enabled ?? false,
+        providerInputCost: existing?.providerInputCost ?? null,
+        providerOutputCost: existing?.providerOutputCost ?? null,
+        providerCostCurrency: existing?.providerCostCurrency ?? null,
+        lastVerifiedAt: existing?.lastVerifiedAt ?? null,
+        lastVerifiedStatus: existing?.lastVerifiedStatus ?? null,
+        visibleToCustomers: input.visibleToCustomers ?? existing?.visibleToCustomers ?? false,
+        executable: input.executable ?? existing?.executable ?? false,
+        commerciallyApprovedAt,
+      });
+
+      await this.audit.record(
+        {
+          actorUserId: meta.actorUserId,
+          action: 'admin.model_route.approval_updated',
+          resourceType: 'model_route',
+          resourceId: saved.id,
+          correlationId: meta.correlationId,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+          outcome: 'SUCCESS',
+          metadata: {
+            modelId: model.id,
+            modelCode: model.code,
+            providerCode: saved.providerCode,
+            upstreamModelId: saved.upstreamModelId,
+            priority: saved.priority,
+            enabled: saved.enabled,
+            executable: saved.executable,
+            visibleToCustomers: saved.visibleToCustomers,
+            commerciallyApproved: saved.commerciallyApprovedAt !== null,
+          },
+        },
+        tx,
+      );
+
+      return saved;
+    });
+
+    return {
+      route: {
+        id: route.id,
+        modelId: route.modelId,
+        modelCode: model.code,
+        providerCode: route.providerCode,
+        upstreamModelId: route.upstreamModelId,
+        priority: route.priority,
+        enabled: route.enabled,
+        executable: route.executable,
+        visibleToCustomers: route.visibleToCustomers,
+        commerciallyApproved: route.commerciallyApprovedAt !== null,
+        commerciallyApprovedAt: route.commerciallyApprovedAt?.toISOString() ?? null,
+      },
+    };
+  }
+
   public async getRoutingPolicy() {
     const policy = await this.store.findRoutingPolicy('default');
     const resolved =

@@ -365,6 +365,39 @@ export class CodeStudioService {
     return { adapter: fallbackAdapter, upstreamModelId: modelCode };
   }
 
+  private async assertApprovedModelRoute(
+    modelCode: string,
+    providerCode: string,
+    upstreamModelId?: string,
+  ): Promise<void> {
+    const model = await this.store.findModelByCode(modelCode);
+    if (!model) {
+      throw new AppError(
+        403,
+        'PROVIDER_NOT_APPROVED',
+        `Model "${modelCode}" is not registered or commercially approved for provider "${providerCode}".`,
+        { modelCode, providerCode },
+      );
+    }
+    const routes = await this.store.listRoutesByModelId(model.id);
+    const approved = routes.find(
+      (r) =>
+        r.providerCode === providerCode &&
+        (!upstreamModelId || r.upstreamModelId === upstreamModelId) &&
+        r.enabled &&
+        r.executable &&
+        r.commerciallyApprovedAt !== null,
+    );
+    if (!approved) {
+      throw new AppError(
+        403,
+        'PROVIDER_NOT_APPROVED',
+        `Route for model "${modelCode}" on provider "${providerCode}" is not commercially approved and enabled for execution.`,
+        { modelCode, providerCode, upstreamModelId: upstreamModelId ?? null },
+      );
+    }
+  }
+
   public async getEntitlementSummary(userId: string): Promise<CodeStudioEntitlementSummary> {
     const [{ tierCode, policy }, workspaces, daily, catalog] = await Promise.all([
       this.resolveTierAndPolicy(userId),
@@ -939,11 +972,21 @@ export class CodeStudioService {
 
     let completion;
     try {
+      await this.assertApprovedModelRoute(
+        activeModelCode,
+        activeProvider.providerCode,
+        activeUpstreamModel,
+      );
       completion = await invokeModel(activeProvider, activeUpstreamModel);
     } catch (primaryErr) {
       if (fallbackModelCode) {
         const fbResolved = this.resolveAdapterAndUpstreamModel(fallbackModelCode);
         if (fbResolved) {
+          await this.assertApprovedModelRoute(
+            fallbackModelCode,
+            fbResolved.adapter.providerCode,
+            fbResolved.upstreamModelId,
+          );
           activeModelCode = fallbackModelCode;
           activeProvider = fbResolved.adapter;
           activeUpstreamModel = fbResolved.upstreamModelId;
@@ -1346,13 +1389,15 @@ export class CodeStudioService {
       );
     }
 
+    const modelCode = policy.allowedModelCodes[0] ?? 'tavana-balanced-core';
+    await this.assertApprovedModelRoute(modelCode, researchAdapter.providerCode);
+
     const res = await researchAdapter.researchDocs({
       query: input.query,
       technologyStack: ws.memoryJson.technologies,
       locale: input.locale,
     });
 
-    const modelCode = policy.allowedModelCodes[0] ?? 'tavana-balanced-core';
     const { pricing } = await this.models.resolveModelAndPricing({ modelCode });
     const billedMinor = computeTokenCostMinor({
       inputTokens: res.usage.inputTokens,

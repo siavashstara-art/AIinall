@@ -61,14 +61,59 @@ import type {
 
 type PrismaLike = PrismaClient | Prisma.TransactionClient;
 
+export function isPrismaSerializationError(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === 'P2034'
+  );
+}
+
+export async function withSerializationRetry<T>(
+  operation: () => Promise<T>,
+  options?: { maxAttempts?: number; baseDelayMs?: number },
+): Promise<T> {
+  const maxAttempts = Math.min(Math.max(options?.maxAttempts ?? 3, 1), 5);
+  const baseDelayMs = Math.max(1, options?.baseDelayMs ?? 15);
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (isPrismaSerializationError(error) && attempt < maxAttempts) {
+        const jitter = Math.floor(Math.random() * baseDelayMs);
+        await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt + jitter));
+        continue;
+      }
+      if (isPrismaSerializationError(error)) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Database serialization conflict after retries; please retry with the same idempotency key.',
+        );
+      }
+      throw error;
+    }
+  }
+  throw new AppError(409, 'CONFLICT', 'Database serialization conflict.');
+}
+
 function mapPrismaError(error: unknown): never {
   if (error instanceof AppError) throw error;
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
     if (error.code === 'P2002') {
       throw new AppError(409, 'CONFLICT', 'Unique constraint violation.');
     }
+    if (error.code === 'P2003') {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Foreign key constraint violation.');
+    }
     if (error.code === 'P2025') {
       throw new AppError(404, 'NOT_FOUND', 'Requested record was not found.');
+    }
+    if (error.code === 'P2034') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Database serialization conflict; please retry with the same idempotency key.',
+      );
     }
   }
   throw new AppError(500, 'INTERNAL_ERROR', 'Database operation failed.');
@@ -1417,9 +1462,11 @@ export class PrismaDataStore implements DataStore {
   }
 
   public async runTransaction<T>(fn: (tx: StorageTx) => Promise<T>): Promise<T> {
-    return this.prisma.$transaction(
-      async (prismaTx) => fn(buildPrismaTx(prismaTx)),
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    return withSerializationRetry(() =>
+      this.prisma.$transaction(
+        async (prismaTx) => fn(buildPrismaTx(prismaTx)),
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      ),
     );
   }
 

@@ -10,6 +10,16 @@ export const SUPPORTED_LOCALES: readonly LocaleMeta[] = [
 
 export const SUPPORTED_LOCALE_CODES: readonly Locale[] = ['fa', 'ar', 'en', 'es', 'fr'] as const;
 
+/** V1 active launch locales (Persian & English). */
+export const V1_ENABLED_LOCALE_CODES: readonly Locale[] = ['fa', 'en'] as const;
+
+/** Multilingual architecture preserved but frozen for V1 commercial launch. */
+export const V1_FROZEN_LOCALE_CODES: readonly Locale[] = ['ar', 'es', 'fr'] as const;
+
+export function isV1EnabledLocale(value: string): value is Locale {
+  return (V1_ENABLED_LOCALE_CODES as readonly string[]).includes(value);
+}
+
 export function isSupportedLocale(value: string): value is Locale {
   return (SUPPORTED_LOCALE_CODES as readonly string[]).includes(value);
 }

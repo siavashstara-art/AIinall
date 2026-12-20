@@ -251,6 +251,22 @@ export class GeminiProviderAdapter implements ProviderAdapter {
       );
 
       const outputText = (interaction.output_text ?? '').trim();
+      if (!outputText) {
+        const reportedEmptyId =
+          typeof interaction.id === 'string' && interaction.id.trim() ? interaction.id.trim() : null;
+        throw classifyProviderError(
+          Object.assign(new Error(`Provider "${this.providerCode}" returned an empty completion.`), {
+            status: 502,
+          }),
+          this.providerCode,
+          [this.apiKey],
+          {
+            upstreamModelId: upstreamModel,
+            providerRequestId: reportedEmptyId,
+            dispatched: true,
+          },
+        );
+      }
       const usage = extractUsageFromInteraction(interaction, combinedInput, outputText);
       this.lastVerifiedAt = new Date().toISOString();
       const reportedId =

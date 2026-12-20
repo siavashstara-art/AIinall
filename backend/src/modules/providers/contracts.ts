@@ -34,6 +34,16 @@ export interface ProviderUsageMetadata {
   outputTokens: number;
   totalTokens: number;
   meteringStatus: MeteringStatus;
+  /** Optional provider-reported cost string in USD (exact decimal, never invented). */
+  reportedCostUsd?: string | null;
+  /** True when gateway routed through caller's BYOK upstream credential. */
+  isByok?: boolean;
+  /** Optional upstream inference cost string in USD reported by gateway. */
+  upstreamInferenceCostUsd?: string | null;
+  /** Optional cached prompt tokens reported by upstream provider. */
+  cachedTokens?: number | null;
+  /** Optional reasoning tokens reported by upstream provider. */
+  reasoningTokens?: number | null;
 }
 
 export interface ChatCompletionResponse {
@@ -188,6 +198,7 @@ export function redactSecrets(input: string, extraSecrets: Array<string | undefi
   out = out
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
     .replace(/\bAIza[0-9A-Za-z_-]{10,}\b/g, '[REDACTED]')
+    .replace(/\bsk-or-(?:v1-)?[0-9A-Za-z_-]{10,}\b/g, '[REDACTED]')
     .replace(/\bsk-[0-9A-Za-z_-]{10,}\b/g, '[REDACTED]')
     .replace(/\btvn_live_[0-9A-Za-z_-]+\b/g, '[REDACTED]')
     .replace(/\btvns_[0-9A-Za-z_-]+\b/g, '[REDACTED]')
@@ -422,7 +433,7 @@ export function classifyProviderError(
 export interface ProviderConfigStatus {
   providerCode: string;
   displayName: string;
-  providerType: 'gemini' | 'openai-compatible' | 'custom';
+  providerType: 'gemini' | 'openai-compatible' | 'openrouter' | 'custom';
   enabled: boolean;
   configured: boolean;
   ready: boolean;

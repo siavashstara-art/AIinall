@@ -78,13 +78,60 @@ export class ApiKeysService {
   public async createKey(
     userId: string,
     input: { name: string; rateLimitRpm: number; spendCapMinor: bigint },
-    meta: { correlationId: string; ipAddress: string | null; userAgent: string | null },
+    meta: {
+      correlationId: string;
+      ipAddress: string | null;
+      userAgent: string | null;
+      idempotencyKey?: string;
+    },
   ) {
+    const scopedIdemKey = meta.idempotencyKey
+      ? `api-key-create:${userId}:${meta.idempotencyKey.trim()}`
+      : null;
+
+    if (scopedIdemKey) {
+      const existingIdem = await this.store.findIdempotencyRecord(scopedIdemKey);
+      if (existingIdem) {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'An API key creation request with this Idempotency-Key was already processed. Raw secret keys are returned only once at creation.',
+        );
+      }
+    }
+
     const rawSecret = `tvn_live_${crypto.randomBytes(24).toString('base64url')}`;
     const keyPrefix = `${rawSecret.slice(0, 14)}••••${rawSecret.slice(-4)}`;
     const keyHash = hashSecretToken(rawSecret, this.config.sessionSecret);
 
     const created = await this.store.runTransaction(async (tx) => {
+      if (scopedIdemKey) {
+        const raced = await tx.findIdempotencyRecord(scopedIdemKey);
+        if (raced) {
+          throw new AppError(
+            409,
+            'IDEMPOTENCY_CONFLICT',
+            'An API key creation request with this Idempotency-Key was already processed.',
+          );
+        }
+        const requestHash = crypto
+          .createHash('sha256')
+          .update(`${userId}:${input.name.trim()}:${input.rateLimitRpm}:${input.spendCapMinor.toString()}`)
+          .digest('hex');
+        await tx.createIdempotencyRecord({
+          key: scopedIdemKey,
+          userId,
+          scope: 'api_keys.create',
+          requestHash,
+          status: 'COMPLETED',
+          responseStatusCode: 201,
+          // Never persist raw secretKeyOnce inside idempotency records.
+          responseBody: { keyPrefix },
+          lockedUntil: null,
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        });
+      }
+
       const entity = await tx.createApiKey({
         userId,
         name: input.name.trim(),
@@ -213,10 +260,23 @@ export function registerApiKeysRoutes(
         issues: parsed.error.issues,
       });
     }
+    const rawIdemHeader = req.headers['idempotency-key'];
+    const idempotencyKey =
+      typeof rawIdemHeader === 'string' && rawIdemHeader.trim().length > 0
+        ? rawIdemHeader.trim()
+        : undefined;
+    if (idempotencyKey && (idempotencyKey.length < 8 || idempotencyKey.length > 128)) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        'Idempotency-Key header must be between 8 and 128 characters.',
+      );
+    }
     const result = await apiKeysService.createKey(req.auth!.userId, parsed.data, {
       correlationId: req.correlationId,
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'] ?? null,
+      idempotencyKey,
     });
     return reply.status(201).send(result);
   });

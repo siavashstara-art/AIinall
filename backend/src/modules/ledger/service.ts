@@ -84,6 +84,18 @@ export class LedgerService {
       if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
 
       if (existingTx) {
+        const creditEntry = existingTx.entries.find((e) => e.direction === 'CREDIT');
+        if (
+          existingTx.currency !== wallet.currency ||
+          existingTx.referenceId !== input.referenceId ||
+          (creditEntry && creditEntry.amountMinor !== input.amountMinor)
+        ) {
+          throw new AppError(
+            409,
+            'IDEMPOTENCY_CONFLICT',
+            'Idempotency key was already used with different credit parameters.',
+          );
+        }
         return { wallet, transaction: existingTx, replayed: true };
       }
 
@@ -175,6 +187,18 @@ export class LedgerService {
       if (!wallet) throw new AppError(404, 'NOT_FOUND', 'Wallet not found.');
 
       if (existingTx) {
+        const matchEntry = existingTx.entries.find((e) => e.direction === 'DEBIT');
+        if (
+          existingTx.currency !== wallet.currency ||
+          existingTx.referenceId !== input.referenceId ||
+          (matchEntry && matchEntry.amountMinor !== input.amountMinor)
+        ) {
+          throw new AppError(
+            409,
+            'IDEMPOTENCY_CONFLICT',
+            'Idempotency key was already used with different compensating adjustment parameters.',
+          );
+        }
         return { wallet, transaction: existingTx, replayed: true };
       }
 
@@ -331,6 +355,19 @@ export class LedgerService {
 
     const existingTx = await tx.findLedgerTransactionByIdempotencyKey(input.idempotencyKey);
     if (existingTx) {
+      const existingDebit = existingTx.entries.find((e) => e.direction === 'DEBIT');
+      if (
+        existingTx.transactionType !== 'RESERVE_HOLD' ||
+        existingTx.requestRecordId !== input.requestRecordId ||
+        existingTx.currency !== wallet.currency ||
+        (existingDebit && existingDebit.amountMinor !== input.amountMinor)
+      ) {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'Idempotency key has already been used for a different reservation request or amount.',
+        );
+      }
       return { wallet, request, transaction: existingTx, replayed: true };
     }
 
@@ -354,7 +391,14 @@ export class LedgerService {
 
     if (request.apiKeyId) {
       const apiKey = await tx.findApiKeyById(request.apiKeyId);
-      if (apiKey && apiKey.spentMinor + input.amountMinor > apiKey.spendCapMinor) {
+      const isExpired =
+        apiKey?.expiresAt !== null &&
+        apiKey?.expiresAt !== undefined &&
+        apiKey.expiresAt.getTime() <= Date.now();
+      if (!apiKey || apiKey.status !== 'ACTIVE' || apiKey.revokedAt !== null || isExpired) {
+        throw new AppError(401, 'UNAUTHORIZED', 'API key is no longer active.');
+      }
+      if (apiKey.spentMinor + input.amountMinor > apiKey.spendCapMinor) {
         throw new AppError(402, 'SPEND_CAP_EXCEEDED', 'API key spend cap would be exceeded.');
       }
     }
@@ -773,8 +817,20 @@ export class LedgerService {
     if (!request) throw new AppError(404, 'NOT_FOUND', 'Request record not found.');
 
     const existingRelease = await tx.findLedgerTransactionByIdempotencyKey(input.idempotencyKey);
-    if (existingRelease && request.state === 'RELEASED') {
-      return { wallet, request, transaction: existingRelease, replayed: true };
+    if (existingRelease) {
+      if (
+        existingRelease.transactionType !== 'RELEASE_HOLD' ||
+        existingRelease.requestRecordId !== input.requestRecordId
+      ) {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'Idempotency key has already been used for a different release request.',
+        );
+      }
+      if (request.state === 'RELEASED') {
+        return { wallet, request, transaction: existingRelease, replayed: true };
+      }
     }
 
     if (request.state === 'RELEASED') {
@@ -882,7 +938,11 @@ export class LedgerService {
     for (const tx of transactions) {
       let debitSum = 0n;
       let creditSum = 0n;
+      let txInvalid = false;
       for (const entry of tx.entries) {
+        if (entry.amountMinor <= 0n || entry.currency !== tx.currency) {
+          txInvalid = true;
+        }
         const current = accountNetBalances.get(entry.accountId) ?? 0n;
         if (entry.direction === 'CREDIT') {
           creditSum += entry.amountMinor;
@@ -892,7 +952,7 @@ export class LedgerService {
           accountNetBalances.set(entry.accountId, current - entry.amountMinor);
         }
       }
-      if (debitSum !== creditSum) {
+      if (txInvalid || tx.entries.length < 2 || debitSum !== creditSum) {
         unbalancedTransactionIds.push(tx.id);
       }
     }
@@ -908,7 +968,12 @@ export class LedgerService {
       const expectedAvail = availAccount ? (accountNetBalances.get(availAccount.id) ?? 0n) : 0n;
       const expectedRes = resAccount ? (accountNetBalances.get(resAccount.id) ?? 0n) : 0n;
 
-      if (expectedAvail !== wallet.availableMinor || expectedRes !== wallet.reservedMinor) {
+      if (
+        wallet.availableMinor < 0n ||
+        wallet.reservedMinor < 0n ||
+        expectedAvail !== wallet.availableMinor ||
+        expectedRes !== wallet.reservedMinor
+      ) {
         walletDiscrepancies.push({
           walletId: wallet.id,
           expectedAvailableMinor: expectedAvail.toString(),

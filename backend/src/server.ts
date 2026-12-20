@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { buildBackendApp } from './app.js';
 
 async function start(): Promise<void> {
-  const { app, config, store } = await buildBackendApp();
+  const { app, config, store, services } = await buildBackendApp();
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -24,7 +24,34 @@ async function start(): Promise<void> {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
   await app.listen({ port: config.port, host: config.host });
-  app.log.info({ host: config.host, port: config.port, storage: store.driverName }, 'TAVANA AI backend listening');
+  services.sweeper.start(config.sweeper.intervalMs);
+  void services.sweeper
+    .runOnce()
+    .then((summary) => {
+      app.log.info(
+        {
+          releasedPreDispatchCount: summary.releasedPreDispatchCount,
+          markedUnknownInFlightCount: summary.markedUnknownInFlightCount,
+          errorCount: summary.errors.length,
+        },
+        'Startup stale-request recovery pass completed',
+      );
+    })
+    .catch((err) => {
+      app.log.error(
+        { error: err instanceof Error ? err.message : 'unknown_error' },
+        'Startup stale-request recovery pass failed',
+      );
+    });
+  app.log.info(
+    {
+      host: config.host,
+      port: config.port,
+      storage: store.driverName,
+      sweeperIntervalMs: config.sweeper.intervalMs,
+    },
+    'TAVANA AI backend listening',
+  );
 }
 
 start().catch((err) => {

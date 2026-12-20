@@ -586,6 +586,7 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
       let buffer = '';
       let providerRequestId: string | undefined;
       let finishReason: ChatCompletionResponse['finishReason'] = 'unknown';
+      let sawDone = false;
 
       while (true) {
         const { value, done } = await reader.read();
@@ -598,7 +599,11 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
           const line = rawLine.trim();
           if (!line.startsWith('data:')) continue;
           const dataStr = line.slice(5).trim();
-          if (!dataStr || dataStr === '[DONE]') continue;
+          if (!dataStr) continue;
+          if (dataStr === '[DONE]') {
+            sawDone = true;
+            continue;
+          }
           let parsed: Record<string, unknown>;
           try {
             parsed = JSON.parse(dataStr) as Record<string, unknown>;
@@ -641,6 +646,23 @@ export class OpenAICompatibleProviderAdapter implements ProviderAdapter {
             }
           }
         }
+      }
+
+      if (!sawDone && finishReason === 'unknown') {
+        throw new NormalizedProviderErrorInstance({
+          code: 'UPSTREAM_NETWORK_UNCERTAIN',
+          retryable: false,
+          fallbackEligible: false,
+          outcomeUncertain: true,
+          isCustomerAuth: false,
+          dispatched: true,
+          httpStatus: 502,
+          message: `Provider "${this.providerCode}" stream terminated prematurely without [DONE] or finish_reason.`,
+          providerCode: this.providerCode,
+          upstreamModelId: upstreamModel,
+          providerRequestId: providerRequestId ?? null,
+          retryAfterMs: null,
+        });
       }
 
       this.lastVerifiedAt = new Date().toISOString();

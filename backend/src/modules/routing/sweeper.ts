@@ -11,6 +11,8 @@ export interface StaleRequestSweeperOptions {
   inFlightDeadlineMs?: number;
   /** Max rows processed per sweep pass. */
   batchLimit?: number;
+  /** Optional structured info logger for lifecycle and sweep summaries. */
+  onLogInfo?: (message: string, meta?: Record<string, unknown>) => void;
   /** Optional error logger (defaults to console.error). */
   onLogError?: (message: string, meta?: Record<string, unknown>) => void;
 }
@@ -22,28 +24,45 @@ export interface StaleSweepSummary {
   errors: Array<{ requestId: string; message: string }>;
 }
 
+export interface StaleSweeperStatus {
+  started: boolean;
+  running: boolean;
+  intervalMs: number | null;
+  lastRunAt: string | null;
+  lastSummary: StaleSweepSummary | null;
+  totalRuns: number;
+}
+
 const DEFAULT_PRE_DISPATCH_STALE_MS = 5 * 60_000;
 const DEFAULT_IN_FLIGHT_DEADLINE_MS = 2 * 60_000;
 const DEFAULT_BATCH_LIMIT = 100;
 
 /**
- * Single-instance, overlap-guarded stale request sweeper.
+ * Overlap-guarded stale request sweeper with graceful drain shutdown.
  *
  * Financial safety invariants:
  * - Pre-dispatch FUNDS_RESERVED (never submitted to upstream): safely transitions to FAILED and releases hold once.
  * - In-flight PROVIDER_SUBMITTED / STREAMING past deadline: marks UNKNOWN_REQUIRES_RECONCILIATION (keeps hold!).
  * - UNKNOWN_REQUIRES_RECONCILIATION: NEVER auto-released regardless of age; requires explicit human/financial reconciliation.
  *
- * LIMITATION: In-process overlap guard only (single instance). Multi-instance deployments rely on
- * DB transaction locking and idempotency keys in LedgerService so concurrent sweeps remain idempotent.
+ * Multi-instance safety:
+ * - Every request transition executes atomically inside `store.runTransaction(...)` checking current state,
+ *   paired with deterministic idempotency keys (`sweeper-release:${requestId}`) in LedgerService and
+ *   PostgreSQL row-level `FOR UPDATE` wallet locking.
  */
 export class StaleRequestSweeper {
   private readonly preDispatchStaleMs: number;
   private readonly inFlightDeadlineMs: number;
   private readonly batchLimit: number;
+  private readonly onLogInfo: (message: string, meta?: Record<string, unknown>) => void;
   private readonly onLogError: (message: string, meta?: Record<string, unknown>) => void;
   private inProgress = false;
   private timer: NodeJS.Timeout | null = null;
+  private intervalMs: number | null = null;
+  private activeRunPromise: Promise<StaleSweepSummary> | null = null;
+  private lastRunAt: string | null = null;
+  private lastSummary: StaleSweepSummary | null = null;
+  private totalRuns = 0;
 
   constructor(
     private readonly store: DataStore,
@@ -54,6 +73,7 @@ export class StaleRequestSweeper {
     this.preDispatchStaleMs = Math.max(1_000, options?.preDispatchStaleMs ?? DEFAULT_PRE_DISPATCH_STALE_MS);
     this.inFlightDeadlineMs = Math.max(1_000, options?.inFlightDeadlineMs ?? DEFAULT_IN_FLIGHT_DEADLINE_MS);
     this.batchLimit = Math.min(Math.max(1, options?.batchLimit ?? DEFAULT_BATCH_LIMIT), 500);
+    this.onLogInfo = options?.onLogInfo ?? (() => undefined);
     this.onLogError =
       options?.onLogError ?? ((msg, meta) => console.error(`[stale-sweeper] ${msg}`, meta ?? {}));
   }
@@ -62,9 +82,25 @@ export class StaleRequestSweeper {
     return this.inProgress;
   }
 
+  public isStarted(): boolean {
+    return this.timer !== null;
+  }
+
+  public getStatus(): StaleSweeperStatus {
+    return {
+      started: this.timer !== null,
+      running: this.inProgress,
+      intervalMs: this.intervalMs,
+      lastRunAt: this.lastRunAt,
+      lastSummary: this.lastSummary,
+      totalRuns: this.totalRuns,
+    };
+  }
+
   public start(intervalMs = 60_000): void {
     if (this.timer) return;
     const safeInterval = Math.max(5_000, intervalMs);
+    this.intervalMs = safeInterval;
     this.timer = setInterval(() => {
       void this.runOnce().catch((err) => {
         this.onLogError('Scheduled sweep failed', {
@@ -73,12 +109,26 @@ export class StaleRequestSweeper {
       });
     }, safeInterval);
     this.timer.unref?.();
+    this.onLogInfo('StaleRequestSweeper started', {
+      intervalMs: safeInterval,
+      preDispatchStaleMs: this.preDispatchStaleMs,
+      inFlightDeadlineMs: this.inFlightDeadlineMs,
+      batchLimit: this.batchLimit,
+    });
   }
 
   public stop(): void {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+      this.onLogInfo('StaleRequestSweeper stopped', { totalRuns: this.totalRuns });
+    }
+  }
+
+  public async stopAndDrain(): Promise<void> {
+    this.stop();
+    if (this.activeRunPromise) {
+      await this.activeRunPromise.catch(() => undefined);
     }
   }
 
@@ -93,6 +143,32 @@ export class StaleRequestSweeper {
     }
 
     this.inProgress = true;
+    const runPromise = this.executeSweepPass(now);
+    this.activeRunPromise = runPromise;
+    try {
+      const summary = await runPromise;
+      this.lastRunAt = now.toISOString();
+      this.lastSummary = summary;
+      this.totalRuns += 1;
+      if (
+        summary.releasedPreDispatchCount > 0 ||
+        summary.markedUnknownInFlightCount > 0 ||
+        summary.errors.length > 0
+      ) {
+        this.onLogInfo('StaleRequestSweeper pass completed', {
+          releasedPreDispatchCount: summary.releasedPreDispatchCount,
+          markedUnknownInFlightCount: summary.markedUnknownInFlightCount,
+          errorCount: summary.errors.length,
+        });
+      }
+      return summary;
+    } finally {
+      this.activeRunPromise = null;
+      this.inProgress = false;
+    }
+  }
+
+  private async executeSweepPass(now: Date): Promise<StaleSweepSummary> {
     const summary: StaleSweepSummary = {
       skippedDueToOverlap: false,
       releasedPreDispatchCount: 0,
@@ -100,7 +176,7 @@ export class StaleRequestSweeper {
       errors: [],
     };
 
-    try {
+    {
       // Rule A: Pre-dispatch FUNDS_RESERVED older than preDispatchStaleMs -> FAILED -> RELEASED once.
       const preDispatchCutoff = new Date(now.getTime() - this.preDispatchStaleMs);
       const staleReserved = await this.store.listStaleRequests({
@@ -231,8 +307,6 @@ export class StaleRequestSweeper {
 
       // Rule C: UNKNOWN_REQUIRES_RECONCILIATION is intentionally NEVER touched or auto-released.
       return summary;
-    } finally {
-      this.inProgress = false;
     }
   }
 }
