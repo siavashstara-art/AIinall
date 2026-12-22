@@ -64,6 +64,24 @@ import { SubscriptionService } from './modules/subscriptions/service.js';
 import { ZarinpalPaymentAdapter } from './modules/subscriptions/zarinpal-adapter.js';
 import { registerAdvisorRoutes } from './modules/advisor/routes.js';
 import { SmartAdvisorService } from './modules/advisor/service.js';
+import { registerEcosystemRoutes } from './modules/ecosystem/routes.js';
+import { EcosystemService } from './modules/ecosystem/service.js';
+import { registerCareerRoutes } from './modules/ecosystem/career-routes.js';
+import { registerBusinessRoutes } from './modules/ecosystem/business-routes.js';
+import { registerEducationRoutes } from './modules/ecosystem/education-routes.js';
+import { registerAddictionRoutes } from './modules/ecosystem/addiction-routes.js';
+import { registerImmigrationRoutes } from './modules/ecosystem/immigration-routes.js';
+import { registerVisaRoutes } from './modules/ecosystem/visa-routes.js';
+import { EngineeringCouncilService } from './modules/council/service.js';
+import { registerCouncilRoutes } from './modules/council/routes.js';
+import { CreativeCouncilService } from './modules/creative-council/service.js';
+import { registerCreativeCouncilRoutes } from './modules/creative-council/routes.js';
+import { ProMusicStudioService } from './modules/music-studio/service.js';
+import { registerMusicStudioRoutes } from './modules/music-studio/routes.js';
+import { AiMarketplaceService } from './modules/ai-marketplace/service.js';
+import { registerAiMarketplaceRoutes } from './modules/ai-marketplace/routes.js';
+import { VideoTranslationService } from './modules/video-translation/service.js';
+import { registerVideoTranslationRoutes } from './modules/video-translation/routes.js';
 
 export interface BackendContainer {
   app: FastifyInstance;
@@ -93,6 +111,7 @@ export interface BackendContainer {
     telegram: TelegramBotService;
     storage: UnifiedStorageService;
     advisor: SmartAdvisorService;
+    ecosystem: EcosystemService;
   };
 }
 
@@ -402,6 +421,12 @@ export async function buildBackendApp(options?: {
   });
   const storage = new UnifiedStorageService(config.storage, audit);
   const advisor = new SmartAdvisorService(store, providers, routing, iranianAiHub, telegram, audit);
+  const ecosystem = new EcosystemService(store, providers, iranianMediaConnectors, audit);
+  const council = new EngineeringCouncilService(store, providers, audit);
+  const creativeCouncil = new CreativeCouncilService(store, providers, audit);
+  const musicStudio = new ProMusicStudioService(store, providers, audit);
+  const aiMarketplace = new AiMarketplaceService(store, providers, audit);
+  const videoTranslation = new VideoTranslationService(store, providers, audit);
 
   registerIranianAiHubRoutes(app, iranianAiHub, {
     mediaConnectors: iranianMediaConnectors,
@@ -411,6 +436,18 @@ export async function buildBackendApp(options?: {
   registerTelegramRoutes(app, telegram, auth, authz);
   registerStorageRoutes(app, storage, auth, authz);
   registerAdvisorRoutes(app, advisor, auth);
+  registerEcosystemRoutes(app, ecosystem, auth, authz);
+  registerCareerRoutes(app, ecosystem.career, auth);
+  registerBusinessRoutes(app, ecosystem.business, auth);
+  registerEducationRoutes(app, ecosystem.education, auth);
+  registerAddictionRoutes(app, ecosystem.addiction, auth);
+  registerImmigrationRoutes(app, ecosystem.immigration, auth);
+  registerVisaRoutes(app, ecosystem.visa, auth);
+  registerCouncilRoutes(app, council, auth);
+  registerCreativeCouncilRoutes(app, creativeCouncil, auth);
+  registerMusicStudioRoutes(app, musicStudio, auth);
+  registerAiMarketplaceRoutes(app, aiMarketplace, auth);
+  registerVideoTranslationRoutes(app, videoTranslation, auth);
   registerHealthRoutes(app, store, providers, sweeper);
 
   return {
@@ -441,6 +478,7 @@ export async function buildBackendApp(options?: {
       telegram,
       storage,
       advisor,
+      ecosystem,
     },
   };
 }

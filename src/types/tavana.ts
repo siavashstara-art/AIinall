@@ -4,6 +4,7 @@ export type ScreenId =
   | 'chat'
   | 'models'
   | 'smart-advisor'
+  | 'ecosystem'
   | 'iranian-hub'
   | 'compare'
   | 'wallet'

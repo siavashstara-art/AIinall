@@ -4,6 +4,7 @@ import {
   GitCompareArrows,
   Globe,
   KeyRound,
+  Layers,
   LayoutDashboard,
   MessageSquare,
   MoreHorizontal,
@@ -44,6 +45,7 @@ const WORKSPACE_ITEMS: Array<{
   { id: 'chat', Icon: MessageSquare },
   { id: 'models', Icon: Cpu },
   { id: 'smart-advisor', Icon: Sparkles },
+  { id: 'ecosystem', Icon: Layers },
   { id: 'iranian-hub', Icon: Globe },
   { id: 'compare', Icon: GitCompareArrows },
   { id: 'wallet', Icon: Wallet },
@@ -182,6 +184,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             moreOpen ||
             activeScreen === 'models' ||
             activeScreen === 'smart-advisor' ||
+            activeScreen === 'ecosystem' ||
             activeScreen === 'iranian-hub' ||
             activeScreen === 'developer' ||
             activeScreen === 'settings'
@@ -210,7 +213,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             </div>
             <div className="space-y-1.5">
-              {(['models', 'smart-advisor', 'iranian-hub', 'developer', 'settings'] as const).map((screenId) => {
+              {(['models', 'smart-advisor', 'ecosystem', 'iranian-hub', 'developer', 'settings'] as const).map((screenId) => {
                 const entry = WORKSPACE_ITEMS.find((i) => i.id === screenId)!;
                 const Icon = entry.Icon;
                 return (

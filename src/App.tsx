@@ -30,6 +30,7 @@ import { DeveloperApiScreen } from './screens/DeveloperApiScreen';
 import { ModelsScreen } from './screens/ModelsScreen';
 import { IranianAiHubScreen } from './screens/IranianAiHubScreen';
 import { SmartAdvisorScreen } from './screens/SmartAdvisorScreen';
+import { EcosystemHubScreen } from './screens/EcosystemHubScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { WalletScreen } from './screens/WalletScreen';
 import { WelcomeScreen } from './screens/WelcomeScreen';
@@ -513,6 +514,13 @@ export default function App() {
             setActiveScreen('chat');
           }}
           onOpenCompare={() => setActiveScreen('compare')}
+        />
+      )}
+
+      {activeScreen === 'ecosystem' && (
+        <EcosystemHubScreen
+          locale={locale}
+          onNavigateToWallet={() => setActiveScreen('wallet')}
         />
       )}
 

@@ -1161,6 +1161,795 @@ class TavanaApiClient {
       body,
     });
   }
+
+  // --- AIinALL Ecosystem, Specialized Departments & 12-Day Verified Reviews ---
+  public getEcosystemOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/overview');
+  }
+
+  public listEcosystemDepartments(tier?: 'PLUS' | 'PRO'): Promise<{
+    count: number;
+    departments: Array<Record<string, any>>;
+  }> {
+    const qs = tier ? `?tier=${encodeURIComponent(tier)}` : '';
+    return this.request(`/api/v1/ecosystem/departments${qs}`, { authenticated: false });
+  }
+
+  public getEcosystemDepartmentDetail(code: string): Promise<{
+    department: Record<string, any>;
+    reviews: Record<string, any>;
+  }> {
+    return this.request(`/api/v1/ecosystem/departments/${encodeURIComponent(code)}`, { authenticated: false });
+  }
+
+  public getEcosystemDepartmentReviews(code: string): Promise<Record<string, any>> {
+    return this.request(`/api/v1/ecosystem/departments/${encodeURIComponent(code)}/reviews`, { authenticated: false });
+  }
+
+  public getEcosystemCreativeServices(): Promise<{
+    userTier: SubscriptionTierCode;
+    services: Array<Record<string, any>>;
+  }> {
+    return this.request('/api/v1/ecosystem/creative-services');
+  }
+
+  public planEcosystemCouncil(
+    code: string,
+    body: { budgetMode: 'economy' | 'balanced' | 'full_council'; taskType: string },
+  ): Promise<{ plan: Record<string, any> }> {
+    return this.request(`/api/v1/ecosystem/councils/${encodeURIComponent(code)}/plan`, {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public startEcosystemConsultation(body: {
+    departmentCode: string;
+    intakeData: Record<string, string | number>;
+    initialMessage?: string;
+  }): Promise<{ consultation: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/consultations', {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public listEcosystemConsultations(): Promise<{
+    count: number;
+    consultations: Array<Record<string, any>>;
+  }> {
+    return this.request('/api/v1/ecosystem/consultations');
+  }
+
+  public completeEcosystemConsultation(
+    consultationId: string,
+    feedbackScore?: number,
+  ): Promise<{ consultation: Record<string, any> }> {
+    return this.request(`/api/v1/ecosystem/consultations/${encodeURIComponent(consultationId)}/complete`, {
+      method: 'POST',
+      body: feedbackScore ? { feedbackScore } : {},
+    });
+  }
+
+  public submitEcosystemReview(
+    departmentCode: string,
+    body: {
+      consultationId: string;
+      chosenPublicName?: string | null;
+      rating: number;
+      title: string;
+      body: string;
+    },
+  ): Promise<{ review: Record<string, any> }> {
+    return this.request(`/api/v1/ecosystem/departments/${encodeURIComponent(departmentCode)}/reviews`, {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public getEcosystemAnalytics(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/analytics');
+  }
+
+  // --- Department 01: Career Guidance & Professional Development ---
+  public getCareerOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/career/overview');
+  }
+
+  public getCareerPrivacy(): Promise<{ preferences: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/career/privacy');
+  }
+
+  public updateCareerPrivacy(body: { allowMemory: boolean; allowModelTraining: boolean }): Promise<{ preferences: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/career/privacy', { method: 'PUT', body });
+  }
+
+  public exportCareerData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/career/export');
+  }
+
+  public deleteCareerData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/career/data', { method: 'DELETE' });
+  }
+
+  public assessCareerPath(body: {
+    interests: string[];
+    currentSkills: string[];
+    targetRole: string;
+    yearsExperience: number;
+    language: 'fa' | 'en';
+  }): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/career/assess', { method: 'POST', body });
+  }
+
+  public listCareerResumes(): Promise<{ count: number; resumes: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/career/resumes');
+  }
+
+  public createCareerResume(body: Record<string, any>): Promise<{ resume: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/career/resumes', { method: 'POST', body });
+  }
+
+  public analyzeJobDescription(body: {
+    jobDescription: string;
+    userSkills: string[];
+    resumeId?: string;
+    detailed?: boolean;
+  }): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/career/jd-analyze', { method: 'POST', body });
+  }
+
+  public startCareerInterview(body: {
+    profession: string;
+    interviewType: 'TECHNICAL' | 'BEHAVIORAL' | 'HR' | 'EXECUTIVE';
+    language: 'fa' | 'en';
+  }): Promise<{ session: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/career/interviews', { method: 'POST', body });
+  }
+
+  public answerCareerInterview(
+    sessionId: string,
+    body: { questionId: string; answer: string },
+  ): Promise<{ session: Record<string, any> }> {
+    return this.request(`/api/v1/ecosystem/career/interviews/${encodeURIComponent(sessionId)}/answer`, {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public calculateFreelanceRate(body: {
+    monthlyIncomeTarget: number;
+    monthlyExpenses: number;
+    taxAndBufferPct: number;
+    billableHoursPerWeek: number;
+    weeksPerMonth: number;
+    currency: string;
+  }): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/career/freelance/rate-calculator', { method: 'POST', body });
+  }
+
+  // --- Department 02: Business, Trade & Investment Intelligence ---
+  public getBusinessOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/business/overview');
+  }
+
+  public calculateUnitEconomics(body: {
+    unitPrice: number;
+    variableCostPerUnit: number;
+    fixedMonthlyCosts: number;
+    expectedMonthlyUnits: number;
+    currency: string;
+  }): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/business/unit-economics', { method: 'POST', body });
+  }
+
+  public runBusinessScenarios(body: {
+    unitPrice: number;
+    variableCostPerUnit: number;
+    fixedMonthlyCosts: number;
+    baseMonthlyUnits: number;
+    currency: string;
+  }): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/business/scenarios', { method: 'POST', body });
+  }
+
+  public createBusinessPlan(body: {
+    title: string;
+    language: 'fa' | 'en';
+    problemStatement: string;
+    targetCustomer: string;
+    valueProposition: string;
+    revenueModel: string;
+  }): Promise<{ plan: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/business/plans', { method: 'POST', body });
+  }
+
+  public listBusinessPlans(): Promise<{ count: number; plans: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/business/plans');
+  }
+
+  public getBusinessTradeGuidance(country: string): Promise<Record<string, any>> {
+    return this.request(`/api/v1/ecosystem/business/trade-guidance?country=${encodeURIComponent(country)}`);
+  }
+
+  public getBusinessRiskComparison(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/business/risk-comparison');
+  }
+
+  // --- Department 03: Education & Academic Guidance ---
+  public getEducationOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/education/overview');
+  }
+
+  public listEducationMajors(): Promise<{ count: number; majors: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/education/majors', { authenticated: false });
+  }
+
+  public compareEducationMajors(body: { majorCodes: string[]; interests?: string[] }): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/education/majors/compare', { method: 'POST', body });
+  }
+
+  public saveEducationProfile(body: {
+    ageGroup: 'UNDER_18' | 'ADULT';
+    educationLevel: 'HIGH_SCHOOL' | 'BACHELOR' | 'MASTER' | 'PHD';
+    currentField: string;
+    interests: string[];
+    targetCountries: string[];
+    preferredLanguage: 'fa' | 'en';
+  }): Promise<{ profile: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/education/profile', { method: 'PUT', body });
+  }
+
+  public deleteEducationData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/education/data', { method: 'DELETE' });
+  }
+
+  public getEducationUniversities(params?: {
+    region?: string;
+    degreeLevel?: string;
+    detailed?: boolean;
+  }): Promise<Record<string, any>> {
+    const q = new URLSearchParams();
+    if (params?.region) q.set('region', params.region);
+    if (params?.degreeLevel) q.set('degreeLevel', params.degreeLevel);
+    if (params?.detailed) q.set('detailed', 'true');
+    const qs = q.toString();
+    return this.request(`/api/v1/ecosystem/education/universities${qs ? `?${qs}` : ''}`);
+  }
+
+  public getEducationScholarships(params?: { region?: string; degreeLevel?: string }): Promise<Record<string, any>> {
+    const q = new URLSearchParams();
+    if (params?.region) q.set('region', params.region);
+    if (params?.degreeLevel) q.set('degreeLevel', params.degreeLevel);
+    const qs = q.toString();
+    return this.request(`/api/v1/ecosystem/education/scholarships${qs ? `?${qs}` : ''}`);
+  }
+
+  public createEducationStudyPlan(body: {
+    title: string;
+    subjects: string[];
+    hoursPerDay: number;
+    daysPerWeek: number;
+    horizonWeeks: number;
+    language: 'fa' | 'en';
+    notes?: string;
+  }): Promise<{ plan: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/education/study-plans', { method: 'POST', body });
+  }
+
+  public listEducationStudyPlans(): Promise<{ count: number; plans: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/education/study-plans');
+  }
+
+  public createEducationDocument(body: {
+    documentType: 'SOP' | 'MOTIVATION_LETTER' | 'ACADEMIC_CV' | 'STUDY_PLAN_LETTER' | 'RECOMMENDATION_GUIDE';
+    targetProgram: string;
+    language: 'fa' | 'en';
+    userContext: string;
+  }): Promise<{ document: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/education/documents', { method: 'POST', body });
+  }
+
+  public listEducationGoals(): Promise<{ count: number; goals: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/education/goals');
+  }
+
+  public createEducationGoal(body: {
+    title: string;
+    category: 'PATH_SELECTION' | 'EXAM' | 'LANGUAGE' | 'APPLICATION' | 'RESEARCH' | 'COURSEWORK';
+    targetDate?: string | null;
+  }): Promise<{ goal: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/education/goals', { method: 'POST', body });
+  }
+
+  public updateEducationGoal(id: string, progressPct: number): Promise<{ goal: Record<string, any> }> {
+    return this.request(`/api/v1/ecosystem/education/goals/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { progressPct },
+    });
+  }
+
+  public logEducationProgress(body: {
+    subject: string;
+    moduleCode: string;
+    minutesStudied: number;
+    reflection?: string;
+  }): Promise<{ log: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/education/progress', { method: 'POST', body });
+  }
+
+  // ==========================================
+  // DEPARTMENT 12: ADDICTION RECOVERY & FAMILY
+  // ==========================================
+
+  public getAddictionOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/addiction/overview');
+  }
+
+  public getSubstanceDetail(code: string): Promise<Record<string, any>> {
+    return this.request(`/api/v1/ecosystem/addiction/substances/${encodeURIComponent(code)}`);
+  }
+
+  public getAddictionPrivacy(): Promise<{ preferences: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/addiction/privacy');
+  }
+
+  public updateAddictionPrivacy(body: {
+    allowMemory: boolean;
+    sensitiveTopicOptIn?: boolean;
+  }): Promise<{ preferences: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/addiction/privacy', { method: 'PUT', body });
+  }
+
+  public exportAddictionData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/addiction/export');
+  }
+
+  public deleteAddictionData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/addiction/data', { method: 'DELETE' });
+  }
+
+  public createAddictionGoal(body: {
+    title: string;
+    category: string;
+    targetDays?: number;
+  }): Promise<{ goal: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/addiction/goals', { method: 'POST', body });
+  }
+
+  public listAddictionGoals(): Promise<{ count: number; goals: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/addiction/goals');
+  }
+
+  public updateAddictionGoal(id: string, progressPct: number): Promise<{ goal: Record<string, any> }> {
+    return this.request(`/api/v1/ecosystem/addiction/goals/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { progressPct },
+    });
+  }
+
+  public logAddictionJournal(body: {
+    audienceRole?: 'PERSON' | 'FAMILY';
+    moodScale: number;
+    cravingsOrStressScale: number;
+    triggersIdentified?: string[];
+    gratitudeOrWins?: string;
+    reflectionNotes?: string;
+  }): Promise<{ entry: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/addiction/journal', { method: 'POST', body });
+  }
+
+  public listAddictionJournals(): Promise<{ count: number; entries: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/addiction/journal');
+  }
+
+  public getAddictionFamilyExercises(): Promise<{ count: number; exercises: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/addiction/family/exercises');
+  }
+
+  public createAddictionCopingPlan(body: {
+    title: string;
+    substanceCode: string;
+    identifiedTriggers: string[];
+    haltChecklist: {
+      hungryCoping: string;
+      angryCoping: string;
+      lonelyCoping: string;
+      tiredCoping: string;
+    };
+    safeContacts?: Array<{ role: string; contactLabel: string }>;
+  }): Promise<{ plan: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/addiction/coping-plans', { method: 'POST', body });
+  }
+
+  public listAddictionCopingPlans(): Promise<{ count: number; plans: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/addiction/coping-plans');
+  }
+
+  public prepareAddictionDoctorAppointment(body: {
+    primaryConcerns: string[];
+    durationWeeksMonths: string;
+    currentWithdrawalDiscomforts?: string[];
+  }): Promise<{ prep: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/addiction/doctor-prep', { method: 'POST', body });
+  }
+
+  public listAddictionDoctorPreps(): Promise<{ count: number; preps: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/addiction/doctor-prep');
+  }
+
+  public getAddictionResources(params?: { region?: string; category?: string }): Promise<Record<string, any>> {
+    const q = new URLSearchParams();
+    if (params?.region) q.set('region', params.region);
+    if (params?.category) q.set('category', params.category);
+    const qs = q.toString();
+    return this.request(`/api/v1/ecosystem/addiction/resources${qs ? `?${qs}` : ''}`);
+  }
+
+  // ==========================================
+  // DEPARTMENT 11: IMMIGRATION GUIDANCE & ANTI-FRAUD
+  // ==========================================
+
+  public getImmigrationOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/immigration/overview');
+  }
+
+  public getImmigrationRegistries(): Promise<{ count: number; registries: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/immigration/registries');
+  }
+
+  public getImmigrationReportingChannels(): Promise<{ count: number; channels: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/immigration/reporting-channels');
+  }
+
+  public getImmigrationChecklist(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/immigration/protection-checklist');
+  }
+
+  public getImmigrationPrivacy(): Promise<{ preferences: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/immigration/privacy');
+  }
+
+  public updateImmigrationPrivacy(body: {
+    allowMemory: boolean;
+    autoRedactPassportNumbers?: boolean;
+  }): Promise<{ preferences: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/immigration/privacy', { method: 'PUT', body });
+  }
+
+  public exportImmigrationData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/immigration/export');
+  }
+
+  public deleteImmigrationData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/immigration/data', { method: 'DELETE' });
+  }
+
+  public verifyImmigrationProvider(body: {
+    country: string;
+    providerName: string;
+    claimedLicenseNumber: string;
+  }): Promise<{ verification: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/immigration/verify-provider', { method: 'POST', body });
+  }
+
+  public listImmigrationProviderChecks(): Promise<{ count: number; checks: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/immigration/verify-provider');
+  }
+
+  public analyzeImmigrationScam(body: { textToAnalyze: string }): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/immigration/scam-analyzer', { method: 'POST', body });
+  }
+
+  public reviewImmigrationContract(body: { contractText: string }): Promise<{ review: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/immigration/contract-review', { method: 'POST', body });
+  }
+
+  public createImmigrationFraudReport(body: {
+    targetAgencyName: string;
+    incidentType: string;
+    amountLostMinor?: string | null;
+    currency?: string;
+    timelineNotes: string;
+  }): Promise<{ report: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/immigration/fraud-report', { method: 'POST', body });
+  }
+
+  public listImmigrationFraudReports(): Promise<{ count: number; reports: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/immigration/fraud-report');
+  }
+
+  // ==========================================
+  // DEPARTMENT 10: VISA INTERVIEW & APPLICATION SUPPORT
+  // ==========================================
+
+  public getVisaOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/visa/overview');
+  }
+
+  public getVisaQuestions(params?: { country?: string; category?: string }): Promise<{ count: number; questions: Array<Record<string, any>> }> {
+    const q = new URLSearchParams();
+    if (params?.country) q.set('country', params.country);
+    if (params?.category) q.set('category', params.category);
+    const qs = q.toString();
+    return this.request(`/api/v1/ecosystem/visa/questions${qs ? `?${qs}` : ''}`);
+  }
+
+  public getVisaRefusalClauses(): Promise<{ count: number; clauses: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/visa/refusal-clauses');
+  }
+
+  public getVisaSources(): Promise<{ count: number; sources: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/visa/sources');
+  }
+
+  public getVisaPrivacy(): Promise<{ preferences: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/visa/privacy');
+  }
+
+  public updateVisaPrivacy(body: {
+    allowMemory: boolean;
+    autoRedactSensitiveDocs?: boolean;
+  }): Promise<{ preferences: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/visa/privacy', { method: 'PUT', body });
+  }
+
+  public exportVisaData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/visa/export');
+  }
+
+  public deleteVisaData(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ecosystem/visa/data', { method: 'DELETE' });
+  }
+
+  public evaluateVisaInterview(body: {
+    destinationCountry: string;
+    visaCategory: string;
+    questionId: string;
+    userAnswer: string;
+  }): Promise<{ session: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/visa/interview/evaluate', { method: 'POST', body });
+  }
+
+  public listVisaInterviewSessions(): Promise<{ count: number; sessions: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/visa/interview/sessions');
+  }
+
+  public analyzeVisaRefusal(body: {
+    destinationCountry: string;
+    visaCategory: string;
+    refusalClauseCode: string;
+    officerNotesOrLetterSummary?: string;
+  }): Promise<{ analysis: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/visa/refusal/analyze', { method: 'POST', body });
+  }
+
+  public listVisaRefusalAnalyses(): Promise<{ count: number; analyses: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/visa/refusal/analyses');
+  }
+
+  public createVisaMilestone(body: {
+    caseTitle: string;
+    destinationCountry: string;
+    visaCategory: string;
+    currentMilestone: string;
+    targetDate?: string | null;
+    notes?: string;
+  }): Promise<{ milestone: Record<string, any> }> {
+    return this.request('/api/v1/ecosystem/visa/milestones', { method: 'POST', body });
+  }
+
+  public listVisaMilestones(): Promise<{ count: number; milestones: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ecosystem/visa/milestones');
+  }
+
+  public updateVisaMilestone(
+    id: string,
+    patch: {
+      currentMilestone?: string;
+      targetDate?: string | null;
+      notes?: string;
+    },
+  ): Promise<{ milestone: Record<string, any> }> {
+    return this.request(`/api/v1/ecosystem/visa/milestones/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: patch,
+    });
+  }
+
+  // ==========================================
+  // SCRIPT 20: ENGINEERING COUNCIL (CLAUDE, DEEPSEEK, CHATGPT)
+  // ==========================================
+
+  public getCouncilOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/council/overview');
+  }
+
+  public createCouncilWorkspace(body: {
+    projectName: string;
+    description: string;
+    tierRequired?: 'PLUS' | 'PRO';
+  }): Promise<{ workspace: Record<string, any> }> {
+    return this.request('/api/v1/council/workspaces', { method: 'POST', body });
+  }
+
+  public listCouncilWorkspaces(): Promise<{ count: number; workspaces: Array<Record<string, any>> }> {
+    return this.request('/api/v1/council/workspaces');
+  }
+
+  public getCouncilWorkspace(id: string): Promise<{ workspace: Record<string, any> }> {
+    return this.request(`/api/v1/council/workspaces/${encodeURIComponent(id)}`);
+  }
+
+  public interactWithCouncil(
+    id: string,
+    body: { roleCode: 'claude' | 'deepseek' | 'chatgpt'; message: string },
+  ): Promise<{ workspace: Record<string, any> }> {
+    return this.request(`/api/v1/council/workspaces/${encodeURIComponent(id)}/chat`, {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public runCouncilReview(id: string): Promise<{ workspace: Record<string, any>; reviewReport: Record<string, any> }> {
+    return this.request(`/api/v1/council/workspaces/${encodeURIComponent(id)}/review`, {
+      method: 'POST',
+    });
+  }
+
+  public deleteCouncilWorkspace(id: string): Promise<Record<string, any>> {
+    return this.request(`/api/v1/council/workspaces/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // ==========================================
+  // SCRIPT 21: CREATIVE & RESEARCH COUNCIL
+  // ==========================================
+
+  public getCreativeOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/creative-council/overview');
+  }
+
+  public createCreativeProject(body: {
+    projectTitle: string;
+    domain: string;
+    brief: string;
+    tierRequired?: 'PLUS' | 'PRO';
+  }): Promise<{ project: Record<string, any> }> {
+    return this.request('/api/v1/creative-council/projects', { method: 'POST', body });
+  }
+
+  public listCreativeProjects(): Promise<{ count: number; projects: Array<Record<string, any>> }> {
+    return this.request('/api/v1/creative-council/projects');
+  }
+
+  public getCreativeProject(id: string): Promise<{ project: Record<string, any> }> {
+    return this.request(`/api/v1/creative-council/projects/${encodeURIComponent(id)}`);
+  }
+
+  public produceCreativeContent(
+    id: string,
+    body: { roleCode: 'gemini' | 'claude' | 'chatgpt'; instruction: string },
+  ): Promise<{ project: Record<string, any> }> {
+    return this.request(`/api/v1/creative-council/projects/${encodeURIComponent(id)}/produce`, {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public deleteCreativeProject(id: string): Promise<Record<string, any>> {
+    return this.request(`/api/v1/creative-council/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // ==========================================
+  // SCRIPT 22: PRO MUSIC CREATION STUDIO
+  // ==========================================
+
+  public getMusicOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/music-studio/overview');
+  }
+
+  public createMusicJob(body: {
+    projectTitle: string;
+    genre: string;
+    mood: string;
+    tempoBpm?: number;
+    lyrics?: string;
+  }): Promise<{ job: Record<string, any> }> {
+    return this.request('/api/v1/music-studio/jobs', { method: 'POST', body });
+  }
+
+  public listMusicJobs(): Promise<{ count: number; jobs: Array<Record<string, any>> }> {
+    return this.request('/api/v1/music-studio/jobs');
+  }
+
+  public getMusicJob(id: string): Promise<{ job: Record<string, any> }> {
+    return this.request(`/api/v1/music-studio/jobs/${encodeURIComponent(id)}`);
+  }
+
+  public processVocalSeparation(body: {
+    audioTitle: string;
+    separationMode: 'VOCAL_REMOVAL' | 'INSTRUMENTAL_EXTRACTION';
+  }): Promise<{ separation: Record<string, any> }> {
+    return this.request('/api/v1/music-studio/separation', { method: 'POST', body });
+  }
+
+  public listVocalSeparations(): Promise<{ count: number; separations: Array<Record<string, any>> }> {
+    return this.request('/api/v1/music-studio/separation');
+  }
+
+  // ==========================================
+  // SCRIPT 23: DOMESTIC & GLOBAL AI MARKETPLACE
+  // ==========================================
+
+  public getAiMarketplaceOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/ai-marketplace/overview');
+  }
+
+  public submitDeveloperModel(body: {
+    providerName: string;
+    modelName: string;
+    website: string;
+    capabilities: string[];
+    description: string;
+  }): Promise<{ submission: Record<string, any> }> {
+    return this.request('/api/v1/ai-marketplace/providers/submit', { method: 'POST', body });
+  }
+
+  public listDeveloperSubmissions(): Promise<{ count: number; submissions: Array<Record<string, any>> }> {
+    return this.request('/api/v1/ai-marketplace/providers/submissions');
+  }
+
+  public routeMarketplaceTask(body: {
+    capability: string;
+    preferredOrigin?: 'DOMESTIC' | 'GLOBAL' | 'ANY';
+  }): Promise<Record<string, any>> {
+    return this.request('/api/v1/ai-marketplace/route', { method: 'POST', body });
+  }
+
+  // ==========================================
+  // SCRIPT 24: BILINGUAL VIDEO TRANSLATION & SUBTITLES
+  // ==========================================
+
+  public getVideoTranslationOverview(): Promise<Record<string, any>> {
+    return this.request('/api/v1/video-translation/overview');
+  }
+
+  public createVideoTranslationJob(body: {
+    mediaTitle: string;
+    mediaDurationMinutes: number;
+    direction?: 'FA_TO_EN' | 'EN_TO_FA' | 'AUTO_DETECT';
+    sourceTextSample?: string;
+  }): Promise<{ job: Record<string, any> }> {
+    return this.request('/api/v1/video-translation/jobs', { method: 'POST', body });
+  }
+
+  public listVideoTranslationJobs(): Promise<{ count: number; jobs: Array<Record<string, any>> }> {
+    return this.request('/api/v1/video-translation/jobs');
+  }
+
+  public getVideoTranslationJob(id: string): Promise<{ job: Record<string, any> }> {
+    return this.request(`/api/v1/video-translation/jobs/${encodeURIComponent(id)}`);
+  }
+
+  public updateVideoTranslationSubtitles(
+    id: string,
+    segments: Array<{
+      index: number;
+      startTime: string;
+      endTime: string;
+      originalText: string;
+      translatedText: string;
+    }>,
+  ): Promise<{ job: Record<string, any> }> {
+    return this.request(`/api/v1/video-translation/jobs/${encodeURIComponent(id)}/subtitles`, {
+      method: 'PATCH',
+      body: { segments },
+    });
+  }
 }
 
 export const apiClient = new TavanaApiClient();
