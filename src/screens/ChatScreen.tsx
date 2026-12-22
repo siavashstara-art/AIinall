@@ -109,7 +109,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8A99BA]">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-[#DCE6FA]">
-                      {isUser ? t.nav.welcome : 'TAVANA AI'}
+                      {isUser ? t.nav.welcome : 'AIinALL'}
                     </span>
                     {turn.modelCode && (
                       <>
@@ -117,23 +117,35 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                         <BidiText className="text-[#A78BFA]">{turn.modelCode}</BidiText>
                       </>
                     )}
+                    {!isUser && turn.providerCode && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <BidiText className="text-[#8A99BA]">{turn.providerCode}</BidiText>
+                      </>
+                    )}
                     {!isUser && (
                       <>
                         <span aria-hidden="true">·</span>
                         <StatusText
                           tone={
-                            turn.status === 'provider-unavailable'
-                              ? 'pending'
-                              : turn.status === 'aborted'
-                                ? 'neutral'
-                                : 'negative'
+                            turn.status === 'submitted'
+                              ? 'positive'
+                              : turn.status === 'provider-unavailable'
+                                ? 'pending'
+                                : turn.status === 'aborted'
+                                  ? 'neutral'
+                                  : 'negative'
                           }
                           label={
-                            turn.status === 'provider-unavailable'
-                              ? t.chat.statusProviderUnavailable
-                              : turn.status === 'aborted'
-                                ? t.chat.statusAborted
-                                : t.chat.statusError
+                            turn.status === 'submitted'
+                              ? locale === 'fa' || locale === 'ar'
+                                ? 'پاسخ دریافت شد'
+                                : 'Response received'
+                              : turn.status === 'provider-unavailable'
+                                ? t.chat.statusProviderUnavailable
+                                : turn.status === 'aborted'
+                                  ? t.chat.statusAborted
+                                  : t.chat.statusError
                           }
                         />
                       </>
@@ -178,6 +190,36 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 )}
 
                 <p className="whitespace-pre-wrap text-sm leading-7 text-[#F1F5FD]">{turn.text}</p>
+
+                {!isUser &&
+                  turn.status === 'submitted' &&
+                  (turn.latencyMs !== undefined ||
+                    turn.estimatedCostMinor !== undefined ||
+                    turn.correlationId) && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/[0.06] pt-2.5 text-[11px] text-[#8A99BA] tabular-nums">
+                      {turn.latencyMs !== undefined && (
+                        <span>
+                          {locale === 'fa' || locale === 'ar' ? 'زمان پاسخ: ' : 'Latency: '}
+                          <BidiText className="text-[#C6D2EA]">{`${turn.latencyMs} ms`}</BidiText>
+                        </span>
+                      )}
+                      {turn.estimatedCostMinor && (
+                        <span>
+                          {locale === 'fa' || locale === 'ar' ? 'هزینه: ' : 'Cost: '}
+                          <BidiText className="text-[#2DD4BF]">
+                            {formatBigIntMinor(turn.estimatedCostMinor, locale)}
+                          </BidiText>{' '}
+                          {t.currencyUnit}
+                        </span>
+                      )}
+                      {turn.correlationId && (
+                        <span>
+                          {t.chat.correlationId}:{' '}
+                          <BidiText className="text-[#7384A8]">{turn.correlationId}</BidiText>
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                 {!isUser && turn.status === 'provider-unavailable' && (
                   <NoticeBanner

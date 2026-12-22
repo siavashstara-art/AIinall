@@ -60,6 +60,7 @@ enum RequestChannel {
   VIDEO_GEN
   CODE_STUDIO
   MARKETING_AGENT
+  TELEGRAM
 }
 
 enum CodeStudioWorkspaceSource {

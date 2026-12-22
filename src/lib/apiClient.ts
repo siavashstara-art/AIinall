@@ -48,6 +48,10 @@ import type {
   SubscriptionSnapshotDto,
   SubscriptionTierCode,
   UsageSummaryDto,
+  AdvisorStatusBoardDto,
+  ArenaLeaderboardDto,
+  CostEstimateResultDto,
+  TaskWorkflowTemplateDto,
   VoiceEntitlementDto,
   VoicePreflightDto,
   VoiceTierPolicyDto,
@@ -255,7 +259,20 @@ class TavanaApiClient {
     },
     idempotencyKey: string,
     signal?: AbortSignal,
-  ): Promise<{ requestId: string; state: string }> {
+  ): Promise<{
+    requestId: string;
+    providerCode?: string;
+    modelCode?: string;
+    outputText?: string;
+    finishReason?: string;
+    latencyMs?: number;
+    costStatus?: string;
+    financialState?: string;
+    estimatedCostMinor?: string | null;
+    currency?: string;
+    correlationId?: string;
+    state?: string;
+  }> {
     return this.request('/api/v1/chat', {
       method: 'POST',
       body: { ...input, idempotencyKey },
@@ -982,6 +999,167 @@ class TavanaApiClient {
     if (params?.pageSize) q.set('pageSize', String(params.pageSize));
     const qs = q.toString();
     return this.request(`/api/v1/admin/audit-logs${qs ? `?${qs}` : ''}`);
+  }
+
+  // --- Iranian AI Hub & Free/Open Models ---
+  public listIranianHubProviders(params?: {
+    search?: string;
+    modality?: string;
+    connectionMethod?: string;
+    pricingModel?: string;
+    directApiOnly?: boolean;
+  }): Promise<{ count: number; providers: Array<Record<string, any>> }> {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.modality) q.set('modality', params.modality);
+    if (params?.connectionMethod) q.set('connectionMethod', params.connectionMethod);
+    if (params?.pricingModel) q.set('pricingModel', params.pricingModel);
+    if (params?.directApiOnly) q.set('directApiOnly', 'true');
+    const qs = q.toString();
+    return this.request(`/api/v1/iranian-ai-hub/providers${qs ? `?${qs}` : ''}`, { authenticated: false });
+  }
+
+  public listIranianHubOpenModels(params?: {
+    search?: string;
+    accessCategory?: string;
+    productionOnly?: boolean;
+  }): Promise<{ count: number; models: Array<Record<string, any>> }> {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.accessCategory) q.set('accessCategory', params.accessCategory);
+    if (params?.productionOnly) q.set('productionOnly', 'true');
+    const qs = q.toString();
+    return this.request(`/api/v1/iranian-ai-hub/open-models${qs ? `?${qs}` : ''}`, { authenticated: false });
+  }
+
+  public getIranianHubComparison(): Promise<{
+    providers: Array<Record<string, any>>;
+    summary: Record<string, number>;
+  }> {
+    return this.request('/api/v1/iranian-ai-hub/compare', { authenticated: false });
+  }
+
+  public getIranianMediaEditCatalog(operation?: string): Promise<{
+    freeOpenEngines: Array<Record<string, any>>;
+    iranianMediaProviders: Array<Record<string, any>>;
+    registeredConnectors: Array<Record<string, any>>;
+    summary: Record<string, number>;
+  }> {
+    const qs = operation && operation !== 'ALL' ? `?operation=${encodeURIComponent(operation)}` : '';
+    return this.request(`/api/v1/iranian-ai-hub/media-edit/catalog${qs}`, { authenticated: false });
+  }
+
+  public registerIranianMediaConnector(body: {
+    code: string;
+    displayName: string;
+    kind: 'OPEN_WEIGHT_SELF_HOSTED' | 'IRANIAN_FREE_API' | 'IRANIAN_PAID_API' | 'OFFICIAL_WEB_TOOL';
+    baseUrl: string;
+    authMode: 'NONE' | 'BEARER' | 'X_API_KEY';
+    apiKey?: string | null;
+    supportedOperations: string[];
+    freeTierNote?: string | null;
+  }): Promise<{ connector: Record<string, any> }> {
+    return this.request('/api/v1/iranian-ai-hub/media-edit/connectors', {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public testIranianMediaConnector(id: string): Promise<{ connector: Record<string, any> }> {
+    return this.request(`/api/v1/iranian-ai-hub/media-edit/connectors/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: {},
+    });
+  }
+
+  public removeIranianMediaConnector(id: string): Promise<{ deleted: boolean }> {
+    return this.request(`/api/v1/iranian-ai-hub/media-edit/connectors/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // --- Telegram Bot & Webhook Integration ---
+  public getTelegramStatus(): Promise<{
+    status: 'LIVE' | 'BLOCKED' | 'NOT_CONFIGURED';
+    configuredUrl: string | null;
+    hasBotToken: boolean;
+    hasWebhookSecret: boolean;
+    reason: string;
+  }> {
+    return this.request('/api/v1/integrations/telegram/status', { authenticated: false });
+  }
+
+  public getTelegramLink(): Promise<{
+    linked: boolean;
+    link: {
+      telegramUserId: string;
+      telegramUsername: string | null;
+      locale: 'fa' | 'en';
+      preferredProfile: RoutingProfile;
+      notificationsEnabled: boolean;
+      lowBalanceAlerts: boolean;
+      linkedAt: string;
+    } | null;
+  }> {
+    return this.request('/api/v1/integrations/telegram/link');
+  }
+
+  public createTelegramLinkToken(): Promise<{
+    token: string;
+    expiresAt: string;
+    commandExample: string;
+  }> {
+    return this.request('/api/v1/integrations/telegram/link-token', { method: 'POST', body: {} });
+  }
+
+  public unlinkTelegram(): Promise<{ unlinked: boolean }> {
+    return this.request('/api/v1/integrations/telegram/link', { method: 'DELETE' });
+  }
+
+  public updateTelegramSettings(patch: {
+    locale?: 'fa' | 'en';
+    notificationsEnabled?: boolean;
+    lowBalanceAlerts?: boolean;
+  }): Promise<{ link: Record<string, any> }> {
+    return this.request('/api/v1/integrations/telegram/settings', { method: 'PATCH', body: patch });
+  }
+
+  // --- Smart Cost Advisor, Workflows & Arena ---
+  public listAdvisorWorkflows(): Promise<{ count: number; workflows: TaskWorkflowTemplateDto[] }> {
+    return this.request('/api/v1/advisor/workflows', { authenticated: false });
+  }
+
+  public getAdvisorStatus(): Promise<AdvisorStatusBoardDto> {
+    return this.request('/api/v1/advisor/status', { authenticated: false });
+  }
+
+  public estimateAdvisorCost(body: {
+    prompt: string;
+    maxOutputTokens: number;
+    selectedModelCode?: string;
+  }): Promise<CostEstimateResultDto> {
+    return this.request('/api/v1/advisor/estimate', {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public getArenaLeaderboard(): Promise<ArenaLeaderboardDto> {
+    return this.request('/api/v1/advisor/arena/leaderboard', { authenticated: false });
+  }
+
+  public recordArenaVote(body: {
+    winnerModelCode: string;
+    loserModelCode: string;
+    language: 'fa' | 'en';
+    taskCategory: string;
+    latencyWinnerMs?: number | null;
+    costWinnerMinor?: string | null;
+  }): Promise<{ vote: Record<string, unknown> }> {
+    return this.request('/api/v1/advisor/arena/vote', {
+      method: 'POST',
+      body,
+    });
   }
 }
 

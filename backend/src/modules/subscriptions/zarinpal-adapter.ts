@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { AppError } from '../configuration/errors.js';
 import type {
   PaymentGatewayAdapter,
   PaymentInitiateRequest,
@@ -22,6 +23,7 @@ export class ZarinpalPaymentAdapter implements PaymentGatewayAdapter {
   public readonly displayName: string;
   private readonly merchantId: string;
   private readonly webhookSecret: string;
+  private readonly hasExplicitWebhookSecret: boolean;
   private readonly authorities = new Map<
     string,
     {
@@ -39,11 +41,25 @@ export class ZarinpalPaymentAdapter implements PaymentGatewayAdapter {
     this.isSandbox = config?.isSandbox ?? true;
     this.gatewayCode = this.isSandbox ? 'zarinpal_sandbox' : 'zarinpal_live';
     this.displayName = this.isSandbox ? 'Zarinpal Sandbox (Mockable IPG)' : 'Zarinpal Live Gateway';
-    this.merchantId = config?.merchantId ?? (this.isSandbox ? 'zarinpal-sandbox-merchant-test-id' : '');
-    this.webhookSecret = config?.webhookSecret ?? 'test-zarinpal-webhook-secret-key-32chars';
+    this.merchantId = config?.merchantId?.trim() || (this.isSandbox ? 'zarinpal-sandbox-merchant-test-id' : '');
+    const explicitSecret = config?.webhookSecret?.trim() ?? '';
+    this.hasExplicitWebhookSecret = explicitSecret.length > 0;
+    this.webhookSecret = explicitSecret || crypto.randomBytes(32).toString('hex');
+  }
+
+  public isConfigured(): boolean {
+    if (this.isSandbox) return true;
+    return this.merchantId.length > 0 && this.hasExplicitWebhookSecret;
   }
 
   public async initiatePayment(req: PaymentInitiateRequest): Promise<PaymentInitiateResponse> {
+    if (!this.isSandbox && !this.merchantId) {
+      throw new AppError(
+        503,
+        'PROVIDER_NOT_CONNECTED',
+        'Zarinpal live gateway requires ZARINPAL_MERCHANT_ID to be configured.',
+      );
+    }
     const authority = `A00000000000000000000000000${crypto.randomBytes(4).toString('hex')}`;
     const paymentId = `pay_${crypto.randomUUID()}`;
     const expiresAt = new Date(Date.now() + 20 * 60_000).toISOString();
@@ -137,15 +153,27 @@ export class ZarinpalPaymentAdapter implements PaymentGatewayAdapter {
       };
     }
 
-    // Verify HMAC signature if header provided
+    // Verify HMAC signature with constant-time comparison (required in live mode)
     const signatureHeader = headers?.['x-signature'] ?? headers?.['x-zarinpal-signature'];
     const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
+    if (!this.isSandbox && (!this.hasExplicitWebhookSecret || !signature)) {
+      return {
+        valid: false,
+        gatewayCode: this.gatewayCode,
+        paymentId: record.paymentId,
+        authority,
+        status: 'FAILED',
+        error: 'Live callback verification requires ZARINPAL_WEBHOOK_SECRET and a valid signature header.',
+      };
+    }
     if (signature) {
       const expected = crypto
         .createHmac('sha256', this.webhookSecret)
         .update(JSON.stringify(payload))
         .digest('hex');
-      if (signature !== expected) {
+      const sigBuf = Buffer.from(signature, 'utf8');
+      const expBuf = Buffer.from(expected, 'utf8');
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
         return {
           valid: false,
           gatewayCode: this.gatewayCode,

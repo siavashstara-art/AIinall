@@ -41,6 +41,17 @@ import {
 } from './modules/providers/openrouter-adapter.js';
 import { OpenRouterCatalogService } from './modules/providers/openrouter-catalog.js';
 import { registerOpenRouterRoutes } from './modules/providers/openrouter-routes.js';
+import {
+  NabegheProviderAdapter,
+  getNabegheConfigStatus,
+} from './modules/providers/nabeghe-adapter.js';
+import { registerIranianAiHubRoutes } from './modules/iranian-ai-hub/routes.js';
+import { IranianMediaConnectorService } from './modules/iranian-ai-hub/media-connectors.js';
+import { IranianAiHubService } from './modules/iranian-ai-hub/service.js';
+import { registerTelegramRoutes } from './modules/telegram/routes.js';
+import { TelegramBotService } from './modules/telegram/service.js';
+import { registerStorageRoutes } from './modules/storage/routes.js';
+import { UnifiedStorageService } from './modules/storage/service.js';
 import { registerRoutingRoutes, RoutingOrchestratorService } from './modules/routing/index.js';
 import { StaleRequestSweeper } from './modules/routing/sweeper.js';
 import { registerUsageRoutes, UsageService } from './modules/usage/index.js';
@@ -51,6 +62,8 @@ import { registerWalletRoutes, WalletService } from './modules/wallet/index.js';
 import { registerSubscriptionRoutes } from './modules/subscriptions/routes.js';
 import { SubscriptionService } from './modules/subscriptions/service.js';
 import { ZarinpalPaymentAdapter } from './modules/subscriptions/zarinpal-adapter.js';
+import { registerAdvisorRoutes } from './modules/advisor/routes.js';
+import { SmartAdvisorService } from './modules/advisor/service.js';
 
 export interface BackendContainer {
   app: FastifyInstance;
@@ -75,6 +88,11 @@ export interface BackendContainer {
     admin: AdminControlCenterService;
     subscriptions: SubscriptionService;
     openrouterCatalog: OpenRouterCatalogService;
+    iranianAiHub: IranianAiHubService;
+    iranianMediaConnectors: IranianMediaConnectorService;
+    telegram: TelegramBotService;
+    storage: UnifiedStorageService;
+    advisor: SmartAdvisorService;
   };
 }
 
@@ -282,6 +300,27 @@ export async function buildBackendApp(options?: {
     );
   }
 
+  const nabegheStatus = getNabegheConfigStatus({
+    enabled: config.providers.nabeghe.enabled,
+    apiKey: config.providers.nabeghe.apiKey,
+    baseUrl: config.providers.nabeghe.baseUrl,
+    defaultModel: config.providers.nabeghe.defaultModel,
+    requireHttps: config.nodeEnv === 'production',
+  });
+  providers.registerConfigStatus(nabegheStatus);
+  if (nabegheStatus.ready && config.providers.nabeghe.apiKey) {
+    providers.register(
+      new NabegheProviderAdapter({
+        apiKey: config.providers.nabeghe.apiKey,
+        baseUrl: config.providers.nabeghe.baseUrl,
+        defaultModel: config.providers.nabeghe.defaultModel,
+        timeoutMs: config.providers.nabeghe.timeoutMs,
+        enabled: true,
+        requireHttps: config.nodeEnv === 'production',
+      }),
+    );
+  }
+
   const routing = new RoutingOrchestratorService(store, models, ledger, providers, audit);
   const sweeper = new StaleRequestSweeper(store, ledger, audit, {
     preDispatchStaleMs: config.sweeper.preDispatchStaleMs,
@@ -330,8 +369,12 @@ export async function buildBackendApp(options?: {
     authzService: authz,
   });
 
-  const zarinpalSandbox = new ZarinpalPaymentAdapter({ isSandbox: true });
-  const subscriptions = new SubscriptionService(store, ledger, audit, [zarinpalSandbox]);
+  const zarinpalAdapter = new ZarinpalPaymentAdapter({
+    isSandbox: config.zarinpal.isSandbox,
+    merchantId: config.zarinpal.merchantId,
+    webhookSecret: config.zarinpal.webhookSecret,
+  });
+  const subscriptions = new SubscriptionService(store, ledger, audit, [zarinpalAdapter]);
 
   registerSubscriptionRoutes(app, subscriptions, auth, authz);
   registerOpenRouterRoutes(app, {
@@ -342,6 +385,32 @@ export async function buildBackendApp(options?: {
     authService: auth,
     authzService: authz,
   });
+  const iranianAiHub = new IranianAiHubService();
+  const iranianMediaConnectors = new IranianMediaConnectorService(audit, {
+    requireHttps: config.nodeEnv === 'production',
+    defaultBaseUrl: process.env.IRANIAN_MEDIA_API_BASE_URL,
+    defaultApiKey: process.env.IRANIAN_MEDIA_API_KEY,
+  });
+  const telegram = new TelegramBotService({
+    config: config.telegram,
+    store,
+    ledger,
+    models,
+    routing,
+    hub: iranianAiHub,
+    audit,
+  });
+  const storage = new UnifiedStorageService(config.storage, audit);
+  const advisor = new SmartAdvisorService(store, providers, routing, iranianAiHub, telegram, audit);
+
+  registerIranianAiHubRoutes(app, iranianAiHub, {
+    mediaConnectors: iranianMediaConnectors,
+    authService: auth,
+    authzService: authz,
+  });
+  registerTelegramRoutes(app, telegram, auth, authz);
+  registerStorageRoutes(app, storage, auth, authz);
+  registerAdvisorRoutes(app, advisor, auth);
   registerHealthRoutes(app, store, providers, sweeper);
 
   return {
@@ -367,6 +436,11 @@ export async function buildBackendApp(options?: {
       admin,
       subscriptions,
       openrouterCatalog: openRouterCatalog,
+      iranianAiHub,
+      iranianMediaConnectors,
+      telegram,
+      storage,
+      advisor,
     },
   };
 }

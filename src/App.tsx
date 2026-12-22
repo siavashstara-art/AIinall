@@ -28,6 +28,8 @@ import { CompareScreen } from './screens/CompareScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { DeveloperApiScreen } from './screens/DeveloperApiScreen';
 import { ModelsScreen } from './screens/ModelsScreen';
+import { IranianAiHubScreen } from './screens/IranianAiHubScreen';
+import { SmartAdvisorScreen } from './screens/SmartAdvisorScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { WalletScreen } from './screens/WalletScreen';
 import { WelcomeScreen } from './screens/WelcomeScreen';
@@ -302,7 +304,7 @@ export default function App() {
         : `chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
     try {
-      await apiClient.submitChat(
+      const res = await apiClient.submitChat(
         {
           profile,
           modelCode: selectedModelCode || undefined,
@@ -313,17 +315,27 @@ export default function App() {
         idempotencyKey,
         controller.signal,
       );
+      const hasOutput = typeof res.outputText === 'string' && res.outputText.trim().length > 0;
       setChatTurns((prev) => [
         ...prev,
         {
-          id: `asst-${Date.now()}`,
+          id: `asst-${res.requestId || Date.now()}`,
           role: 'assistant',
-          text: t.providerNotConnectedBody,
-          modelCode: selectedModelCode || undefined,
+          text: hasOutput ? res.outputText! : t.providerNotConnectedBody,
+          modelCode: res.modelCode ?? (selectedModelCode || undefined),
+          routingProfile: profile,
           timestamp: new Date().toISOString(),
-          status: 'provider-unavailable',
+          status: hasOutput ? 'submitted' : 'provider-unavailable',
+          providerCode: res.providerCode,
+          latencyMs: res.latencyMs,
+          estimatedCostMinor: res.estimatedCostMinor,
+          currency: res.currency,
+          correlationId: res.correlationId,
         },
       ]);
+      if (hasOutput) {
+        void apiClient.getWallet().then(setWallet).catch(() => {});
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         setChatTurns((prev) => [
@@ -487,6 +499,24 @@ export default function App() {
           isLoading={isLoadingWorkspace}
         />
       )}
+
+      {activeScreen === 'smart-advisor' && (
+        <SmartAdvisorScreen
+          locale={locale}
+          models={models}
+          selectedModelCode={selectedModelCode}
+          onUseWorkflow={({ prompt: wfPrompt, profile: wfProfile, maxOutputTokens: wfTokens, modelCode }) => {
+            if (typeof wfPrompt === 'string') setPrompt(wfPrompt);
+            setProfile(wfProfile);
+            if (typeof wfTokens === 'number') setMaxOutputTokens(wfTokens);
+            if (modelCode) setSelectedModelCode(modelCode);
+            setActiveScreen('chat');
+          }}
+          onOpenCompare={() => setActiveScreen('compare')}
+        />
+      )}
+
+      {activeScreen === 'iranian-hub' && <IranianAiHubScreen locale={locale} />}
 
       {activeScreen === 'compare' && (
         <CompareScreen

@@ -23,7 +23,8 @@ export type RequestChannel =
   | 'IMAGE_GEN'
   | 'VIDEO_GEN'
   | 'CODE_STUDIO'
-  | 'MARKETING_AGENT';
+  | 'MARKETING_AGENT'
+  | 'TELEGRAM';
 export type CodeStudioWorkspaceSource = 'LOCAL' | 'GITHUB';
 export type CodeStudioRunType =
   | 'AGENT_ANALYSIS'

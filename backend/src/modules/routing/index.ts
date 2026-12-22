@@ -1708,7 +1708,7 @@ export function registerRoutingRoutes(
           error: {
             code: 'PROVIDER_NOT_CONNECTED',
             message:
-              'Upstream AI provider adapters are not connected in Script 02. Both comparison candidates were validated and cost-estimated without debiting your wallet.',
+              'Upstream AI provider adapters are not configured in this environment. Both comparison candidates were validated and cost-estimated without debiting your wallet.',
             correlationId: req.correlationId,
             preflight: {
               estimatedInputTokens,

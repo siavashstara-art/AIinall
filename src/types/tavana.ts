@@ -3,6 +3,8 @@ export type ScreenId =
   | 'dashboard'
   | 'chat'
   | 'models'
+  | 'smart-advisor'
+  | 'iranian-hub'
   | 'compare'
   | 'wallet'
   | 'code-studio'
@@ -196,6 +198,10 @@ export interface ChatTurnItem {
   routingProfile?: RoutingProfile;
   timestamp: string;
   status: 'submitted' | 'provider-unavailable' | 'error' | 'aborted';
+  providerCode?: string;
+  latencyMs?: number;
+  estimatedCostMinor?: string | null;
+  currency?: string;
   correlationId?: string;
   preflight?: ApiErrorPayload['preflight'];
   attachments?: ChatAttachment[];
@@ -1189,5 +1195,90 @@ export interface AdminAuditLogDto {
   outcome: 'SUCCESS' | 'DENIED' | 'FAILURE';
   metadata: Record<string, unknown> | null;
   createdAt: string;
+}
+
+// ---- Smart Advisor, Task-First Workflows & Arena DTOs ----
+
+export interface TaskWorkflowTemplateDto {
+  id: string;
+  category: 'WRITING' | 'DOCUMENT' | 'CODING' | 'MARKETING' | 'TRANSLATION' | 'LEGAL';
+  titleFa: string;
+  titleEn: string;
+  descriptionFa: string;
+  descriptionEn: string;
+  recommendedProfile: RoutingProfile;
+  recommendedMaxOutputTokens: number;
+  promptTemplateFa: string;
+  promptTemplateEn: string;
+}
+
+export interface ModelCostEstimateItemDto {
+  modelCode: string;
+  displayName: string;
+  routingProfile: RoutingProfile;
+  currency: string;
+  pricingStatus: 'VERIFIED' | 'UNKNOWN';
+  estimatedInputTokens: number;
+  maxOutputTokens: number;
+  expectedOutputTokens: number;
+  estimatedExpectedCostMinor: string | null;
+  estimatedWorstCaseCostMinor: string | null;
+  savingsVsSelectedMinor: string | null;
+  savingsVsSelectedBps: number | null;
+  affordableForUser: boolean | null;
+}
+
+export interface CostEstimateResultDto {
+  promptLengthChars: number;
+  persianCharRatioPct: number;
+  persianOverheadDetected: boolean;
+  estimatedInputTokens: number;
+  maxOutputTokens: number;
+  expectedOutputTokens: number;
+  selectedModelCode: string | null;
+  cheapestModelCode: string | null;
+  cheapestExpectedCostMinor: string | null;
+  maxPossibleSavingsMinor: string | null;
+  userWalletAvailableMinor: string | null;
+  tokenSaverTipFa: string | null;
+  tokenSaverTipEn: string | null;
+  estimates: ModelCostEstimateItemDto[];
+}
+
+export interface AdvisorStatusBoardDto {
+  generatedAt: string;
+  providers: Array<{
+    providerCode: string;
+    displayName: string;
+    providerType: string;
+    enabled: boolean;
+    configured: boolean;
+    ready: boolean;
+    circuitState: string;
+    recentSamples: number;
+    recentSuccessRatePct: number | null;
+    avgLatencyMs: number | null;
+    issues: string[];
+  }>;
+  iranianAiHub: Record<string, number>;
+  telegram: {
+    status: 'LIVE' | 'BLOCKED' | 'NOT_CONFIGURED';
+    reason: string;
+  };
+}
+
+export interface ArenaLeaderboardRowDto {
+  modelCode: string;
+  wins: number;
+  losses: number;
+  matches: number;
+  winRatePct: number;
+  persianMatches: number;
+  persianWinRatePct: number | null;
+}
+
+export interface ArenaLeaderboardDto {
+  totalVotes: number;
+  leaderboard: ArenaLeaderboardRowDto[];
 }
 

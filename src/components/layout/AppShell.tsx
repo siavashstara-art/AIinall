@@ -2,19 +2,29 @@ import React, { useState } from 'react';
 import {
   Cpu,
   GitCompareArrows,
+  Globe,
   KeyRound,
   LayoutDashboard,
   MessageSquare,
   MoreHorizontal,
   Settings,
+  Sparkles,
   Wallet,
   X,
 } from 'lucide-react';
-import { SUPPORTED_LOCALES, type CopyDictionary } from '../../i18n/translations';
+import {
+  SUPPORTED_LOCALES,
+  V1_ENABLED_LOCALE_CODES,
+  type CopyDictionary,
+} from '../../i18n/translations';
 import type { Locale, PublicUserDto, ScreenId } from '../../types/tavana';
 import { BrandMark } from '../design-system/BrandMark';
 import { OfflineBanner } from './OfflineBanner';
 import { PWAInstallControl } from './PWAInstallControl';
+
+const ACTIVE_V1_LOCALES = SUPPORTED_LOCALES.filter((loc) =>
+  V1_ENABLED_LOCALE_CODES.includes(loc.code),
+);
 
 interface AppShellProps {
   activeScreen: ScreenId;
@@ -33,6 +43,8 @@ const WORKSPACE_ITEMS: Array<{
   { id: 'dashboard', Icon: LayoutDashboard },
   { id: 'chat', Icon: MessageSquare },
   { id: 'models', Icon: Cpu },
+  { id: 'smart-advisor', Icon: Sparkles },
+  { id: 'iranian-hub', Icon: Globe },
   { id: 'compare', Icon: GitCompareArrows },
   { id: 'wallet', Icon: Wallet },
   { id: 'developer', Icon: KeyRound },
@@ -91,7 +103,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         <div className="border-t border-white/[0.07] p-4 space-y-3">
           <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Language">
-            {SUPPORTED_LOCALES.map((loc) => (
+            {ACTIVE_V1_LOCALES.map((loc) => (
               <button
                 key={loc.code}
                 type="button"
@@ -124,7 +136,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           onChange={(e) => onChangeLocale(e.target.value as Locale)}
           className="min-h-[36px] rounded-lg border border-white/[0.1] bg-[#10182C] px-2 text-xs font-medium text-[#E6ECF8]"
         >
-          {SUPPORTED_LOCALES.map((loc) => (
+          {ACTIVE_V1_LOCALES.map((loc) => (
             <option key={loc.code} value={loc.code}>
               {loc.code.toUpperCase()} · {loc.nativeLabel}
             </option>
@@ -167,7 +179,12 @@ export const AppShell: React.FC<AppShellProps> = ({
           type="button"
           onClick={() => setMoreOpen(true)}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] cursor-pointer transition-colors ${
-            moreOpen || activeScreen === 'models' || activeScreen === 'developer' || activeScreen === 'settings'
+            moreOpen ||
+            activeScreen === 'models' ||
+            activeScreen === 'smart-advisor' ||
+            activeScreen === 'iranian-hub' ||
+            activeScreen === 'developer' ||
+            activeScreen === 'settings'
               ? 'text-[#A78BFA]'
               : 'text-[#8495B8]'
           }`}
@@ -193,7 +210,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             </div>
             <div className="space-y-1.5">
-              {(['models', 'developer', 'settings'] as const).map((screenId) => {
+              {(['models', 'smart-advisor', 'iranian-hub', 'developer', 'settings'] as const).map((screenId) => {
                 const entry = WORKSPACE_ITEMS.find((i) => i.id === screenId)!;
                 const Icon = entry.Icon;
                 return (

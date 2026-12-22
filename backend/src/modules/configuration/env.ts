@@ -43,6 +43,24 @@ const envSchema = z.object({
   OPENROUTER_ALLOWED_PROVIDERS: z.string().optional(),
   OPENROUTER_IGNORED_PROVIDERS: z.string().optional(),
   OPENROUTER_MODEL_CACHE_TTL_MS: z.coerce.number().int().min(1000).max(86_400_000).optional(),
+  // Independent Nabeghe Iranian API gateway configuration (server-side only)
+  NABEGHE_ENABLED: z.string().optional(),
+  NABEGHE_API_KEY: z.string().optional(),
+  NABEGHE_BASE_URL: z.string().optional(),
+  NABEGHE_DEFAULT_MODEL: z.string().optional(),
+  NABEGHE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).optional(),
+  // Telegram Bot & Webhook configuration (server-side only)
+  TELEGRAM_ENABLED: z.string().optional(),
+  TELEGRAM_BOT_TOKEN: z.string().optional(),
+  TELEGRAM_WEBHOOK_SECRET: z.string().optional(),
+  TELEGRAM_WEBHOOK_URL: z.string().optional(),
+  // Unified Storage configuration
+  STORAGE_DIR: z.string().optional(),
+  STORAGE_MAX_FILE_SIZE_BYTES: z.coerce.number().int().min(1024).max(50 * 1024 * 1024).optional(),
+  // Zarinpal Payment Gateway configuration (server-side only)
+  ZARINPAL_SANDBOX: z.string().optional(),
+  ZARINPAL_MERCHANT_ID: z.string().optional(),
+  ZARINPAL_WEBHOOK_SECRET: z.string().optional(),
   // Optional stale request sweeper tuning
   SWEEPER_INTERVAL_MS: z.coerce.number().int().min(5000).max(3_600_000).optional(),
   SWEEPER_PRE_DISPATCH_STALE_MS: z.coerce.number().int().min(1000).max(86_400_000).optional(),
@@ -86,6 +104,32 @@ export interface OpenRouterProviderConfig {
   modelCacheTtlMs: number;
 }
 
+export interface NabegheProviderConfig {
+  enabled: boolean;
+  apiKey: string | undefined;
+  baseUrl: string;
+  defaultModel: string;
+  timeoutMs: number;
+}
+
+export interface TelegramIntegrationConfig {
+  enabled: boolean;
+  botToken: string | undefined;
+  webhookSecret: string | undefined;
+  webhookUrl: string | undefined;
+}
+
+export interface StorageConfig {
+  storageDir: string;
+  maxFileSizeBytes: number;
+}
+
+export interface ZarinpalPaymentConfig {
+  isSandbox: boolean;
+  merchantId: string | undefined;
+  webhookSecret: string | undefined;
+}
+
 export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
@@ -101,7 +145,11 @@ export interface AppConfig {
     gemini: GeminiProviderConfig;
     openaiCompatible: OpenAICompatibleProviderConfig;
     openrouter: OpenRouterProviderConfig;
+    nabeghe: NabegheProviderConfig;
   };
+  telegram: TelegramIntegrationConfig;
+  storage: StorageConfig;
+  zarinpal: ZarinpalPaymentConfig;
   sweeper: {
     intervalMs: number;
     preDispatchStaleMs: number;
@@ -225,6 +273,28 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
         ignoredProviders: parseCsvSlugs(data.OPENROUTER_IGNORED_PROVIDERS),
         modelCacheTtlMs: data.OPENROUTER_MODEL_CACHE_TTL_MS ?? 3_600_000,
       },
+      nabeghe: {
+        enabled: parseOptionalBoolean(data.NABEGHE_ENABLED, Boolean(data.NABEGHE_API_KEY)),
+        apiKey: sanitizeOptionalString(data.NABEGHE_API_KEY),
+        baseUrl: sanitizeOptionalString(data.NABEGHE_BASE_URL) ?? 'https://nabegheapi.ir/v1',
+        defaultModel: sanitizeOptionalString(data.NABEGHE_DEFAULT_MODEL) ?? 'gpt-4o-mini',
+        timeoutMs: data.NABEGHE_TIMEOUT_MS ?? 30000,
+      },
+    },
+    telegram: {
+      enabled: parseOptionalBoolean(data.TELEGRAM_ENABLED, Boolean(data.TELEGRAM_BOT_TOKEN)),
+      botToken: sanitizeOptionalString(data.TELEGRAM_BOT_TOKEN),
+      webhookSecret: sanitizeOptionalString(data.TELEGRAM_WEBHOOK_SECRET),
+      webhookUrl: sanitizeOptionalString(data.TELEGRAM_WEBHOOK_URL),
+    },
+    storage: {
+      storageDir: sanitizeOptionalString(data.STORAGE_DIR) ?? './storage_uploads',
+      maxFileSizeBytes: data.STORAGE_MAX_FILE_SIZE_BYTES ?? 20 * 1024 * 1024,
+    },
+    zarinpal: {
+      isSandbox: parseOptionalBoolean(data.ZARINPAL_SANDBOX, true),
+      merchantId: sanitizeOptionalString(data.ZARINPAL_MERCHANT_ID),
+      webhookSecret: sanitizeOptionalString(data.ZARINPAL_WEBHOOK_SECRET),
     },
     sweeper: {
       intervalMs: data.SWEEPER_INTERVAL_MS ?? 60_000,
