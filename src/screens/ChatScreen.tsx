@@ -14,6 +14,7 @@ import { Button } from '../components/design-system/Button';
 import { NoticeBanner } from '../components/design-system/NoticeBanner';
 import { StatusText } from '../components/design-system/StatusText';
 import { Surface } from '../components/design-system/Surface';
+import { LiveCostReceipt } from '../components/economics/LiveCostReceipt';
 
 interface ChatScreenProps {
   locale: Locale;
@@ -191,35 +192,16 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
 
                 <p className="whitespace-pre-wrap text-sm leading-7 text-[#F1F5FD]">{turn.text}</p>
 
-                {!isUser &&
-                  turn.status === 'submitted' &&
-                  (turn.latencyMs !== undefined ||
-                    turn.estimatedCostMinor !== undefined ||
-                    turn.correlationId) && (
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/[0.06] pt-2.5 text-[11px] text-[#8A99BA] tabular-nums">
-                      {turn.latencyMs !== undefined && (
-                        <span>
-                          {locale === 'fa' || locale === 'ar' ? 'زمان پاسخ: ' : 'Latency: '}
-                          <BidiText className="text-[#C6D2EA]">{`${turn.latencyMs} ms`}</BidiText>
-                        </span>
-                      )}
-                      {turn.estimatedCostMinor && (
-                        <span>
-                          {locale === 'fa' || locale === 'ar' ? 'هزینه: ' : 'Cost: '}
-                          <BidiText className="text-[#2DD4BF]">
-                            {formatBigIntMinor(turn.estimatedCostMinor, locale)}
-                          </BidiText>{' '}
-                          {t.currencyUnit}
-                        </span>
-                      )}
-                      {turn.correlationId && (
-                        <span>
-                          {t.chat.correlationId}:{' '}
-                          <BidiText className="text-[#7384A8]">{turn.correlationId}</BidiText>
-                        </span>
-                      )}
-                    </div>
-                  )}
+                {!isUser && turn.status === 'submitted' && (
+                  <LiveCostReceipt
+                    locale={locale}
+                    modelCode={turn.modelCode}
+                    providerCode={turn.providerCode}
+                    latencyMs={turn.latencyMs}
+                    costMinor={turn.estimatedCostMinor}
+                    correlationId={turn.correlationId}
+                  />
+                )}
 
                 {!isUser && turn.status === 'provider-unavailable' && (
                   <NoticeBanner
