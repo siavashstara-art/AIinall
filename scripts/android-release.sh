@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# AIinALL — One-Command Mobile Release Runner (Termux & Linux)
+# AIinALL — One-Command Mobile Release Runner (Termux, Codespaces & Linux)
 # ==============================================================================
 # Triggers GitHub Actions Android Release build, streams live build progress,
-# downloads verified signed APK + AAB + SHA256SUMS.txt, and verifies checksums.
+# downloads verified APK + AAB + SHA256SUMS.txt, and verifies checksums.
 # Never publishes to Google Play or Myket automatically.
 # ==============================================================================
 
@@ -15,6 +15,7 @@ WORKFLOW_FILE="android-release.yml"
 VERSION_CODE=""
 VERSION_NAME=""
 CREATE_GH_RELEASE="false"
+BUILD_MODE="release-signed"
 RELEASE_NOTES=""
 GH_REPO_FLAG=()
 DOWNLOAD_DIR="${REPO_ROOT}/release-artifacts/latest"
@@ -26,6 +27,7 @@ Usage: ./scripts/android-release.sh [options]
 Options:
   --version-code N         Override versionCode (must be strictly >= version in android/version.properties)
   --version-name X.Y.Z     Override versionName (SemVer, e.g. 1.0.1)
+  --build-mode MODE        auto | debug-only | release-signed (default: release-signed)
   --github-release         Explicitly create a GitHub Release with signed APK, AAB & checksums
   --notes "TEXT"           Optional release notes (Persian or English)
   --repo OWNER/REPO        Explicit GitHub repository
@@ -44,6 +46,14 @@ while [ $# -gt 0 ]; do
       shift
       [ $# -gt 0 ] || { echo "[ERROR] --version-name requires a SemVer string" >&2; exit 1; }
       VERSION_NAME="$1"
+      ;;
+    --build-mode)
+      shift
+      [ $# -gt 0 ] || { echo "[ERROR] --build-mode requires auto, debug-only, or release-signed" >&2; exit 1; }
+      case "$1" in
+        auto|debug-only|release-signed) BUILD_MODE="$1" ;;
+        *) echo "[ERROR] Invalid --build-mode '$1'. Allowed: auto, debug-only, release-signed" >&2; exit 1 ;;
+      esac
       ;;
     --github-release)
       CREATE_GH_RELEASE="true"
@@ -75,12 +85,16 @@ cd "$REPO_ROOT"
 
 echo "============================================================"
 echo " AIinALL — اجرای خودکار ساخت و امضای نسخه انتشار اندروید"
-echo " AIinALL — Automated Android Release Pipeline"
+echo " AIinALL — Automated Android Release Pipeline (${BUILD_MODE})"
 echo "============================================================"
 
 # 1. Validate secrets & environment before triggering CI
 chmod +x "${SCRIPT_DIR}/validate-secrets.sh"
-"${SCRIPT_DIR}/validate-secrets.sh" "${GH_REPO_FLAG[@]}"
+if [ "$BUILD_MODE" = "release-signed" ]; then
+  "${SCRIPT_DIR}/validate-secrets.sh" "${GH_REPO_FLAG[@]}"
+else
+  "${SCRIPT_DIR}/validate-secrets.sh" "${GH_REPO_FLAG[@]}" --allow-missing-signing
+fi
 
 # 2. Validate version numbers locally before triggering CI
 CURRENT_CODE="$(grep -E '^VERSION_CODE=' android/version.properties | cut -d'=' -f2 | tr -d '[:space:]')"
@@ -102,12 +116,13 @@ if ! [[ "$TARGET_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
   exit 1
 fi
 
-echo "[INFO] نسخه هدف / Target release: v${TARGET_NAME} (versionCode=${TARGET_CODE})"
+echo "[INFO] نسخه هدف / Target release: v${TARGET_NAME} (versionCode=${TARGET_CODE}, mode=${BUILD_MODE})"
 echo "[INFO] در حال ارسال درخواست ساخت به GitHub Actions..."
 
 DISPATCH_ARGS=(
   workflow run "$WORKFLOW_FILE"
   "${GH_REPO_FLAG[@]}"
+  -f "build_mode=${BUILD_MODE}"
   -f "version_code=${TARGET_CODE}"
   -f "version_name=${TARGET_NAME}"
   -f "create_github_release=${CREATE_GH_RELEASE}"
@@ -133,18 +148,39 @@ echo "[INFO] در حال رصد مراحل ساخت، تست و امضا..."
 
 gh run watch "$RUN_ID" "${GH_REPO_FLAG[@]}" --exit-status
 
-ARTIFACT_NAME="aiinall-android-release-v${TARGET_NAME}-b${TARGET_CODE}"
 rm -rf "$DOWNLOAD_DIR"
 mkdir -p "$DOWNLOAD_DIR"
 
-echo "[INFO] در حال دانلود فایل‌های نهایی امضاشده (${ARTIFACT_NAME})..."
-gh run download "$RUN_ID" "${GH_REPO_FLAG[@]}" --name "$ARTIFACT_NAME" --dir "$DOWNLOAD_DIR"
+if [ "$BUILD_MODE" = "debug-only" ]; then
+  RUN_NUMBER="$(gh run view "$RUN_ID" "${GH_REPO_FLAG[@]}" --json number --jq '.number')"
+  ARTIFACT_NAME="aiinall-android-debug-${RUN_NUMBER}"
+  echo "[INFO] در حال دانلود فایل Debug APK (${ARTIFACT_NAME})..."
+  gh run download "$RUN_ID" "${GH_REPO_FLAG[@]}" --name "$ARTIFACT_NAME" --dir "$DOWNLOAD_DIR"
+  echo "[INFO] بررسی صحت SHA-256 فایل دانلودشده..."
+  (cd "$DOWNLOAD_DIR" && sha256sum -c SHA256SUMS.txt)
+  echo ""
+  echo "[SUCCESS] فایل Debug APK آماده است (برای تست؛ نسخه انتشار امضاشده نیست):"
+  ls -lh "$DOWNLOAD_DIR/app-debug.apk" "$DOWNLOAD_DIR/SHA256SUMS.txt"
+else
+  ARTIFACT_NAME="aiinall-android-release-v${TARGET_NAME}-b${TARGET_CODE}"
+  if gh run download "$RUN_ID" "${GH_REPO_FLAG[@]}" --name "$ARTIFACT_NAME" --dir "$DOWNLOAD_DIR" 2>/dev/null; then
+    echo "[INFO] بررسی صحت SHA-256 فایل‌های دانلودشده..."
+    (cd "$DOWNLOAD_DIR" && sha256sum -c SHA256SUMS.txt)
+    echo ""
+    echo "[SUCCESS] فایل‌های نسخه انتشار امضاشده با موفقیت آماده و تایید شدند:"
+    ls -lh "$DOWNLOAD_DIR/app-release.apk" "$DOWNLOAD_DIR/app-release.aab" "$DOWNLOAD_DIR/SHA256SUMS.txt" "$DOWNLOAD_DIR/release-metadata.json"
+  elif [ "$BUILD_MODE" = "auto" ]; then
+    RUN_NUMBER="$(gh run view "$RUN_ID" "${GH_REPO_FLAG[@]}" --json number --jq '.number')"
+    DEBUG_ARTIFACT="aiinall-android-debug-${RUN_NUMBER}"
+    echo "[WARN] کلیدهای امضای ریلیز ثبت نشده‌اند؛ دانلود Debug APK به جای نسخه امضاشده..."
+    gh run download "$RUN_ID" "${GH_REPO_FLAG[@]}" --name "$DEBUG_ARTIFACT" --dir "$DOWNLOAD_DIR"
+    (cd "$DOWNLOAD_DIR" && sha256sum -c SHA256SUMS.txt)
+    echo "[SUCCESS] فایل Debug APK آماده است. برای دریافت APK و AAB امضاشده ابتدا ./scripts/android-release-setup.sh را اجرا کنید."
+  else
+    echo "[ERROR] دانلود بسته انتشار امضاشده ناموفق بود: ${ARTIFACT_NAME}" >&2
+    exit 1
+  fi
+fi
 
-echo "[INFO] بررسی صحت SHA-256 فایل‌های دانلودشده..."
-(cd "$DOWNLOAD_DIR" && sha256sum -c SHA256SUMS.txt)
-
-echo ""
-echo "[SUCCESS] فایل‌های نسخه انتشار با موفقیت آماده و تایید شدند:"
-ls -lh "$DOWNLOAD_DIR/app-release.apk" "$DOWNLOAD_DIR/app-release.aab" "$DOWNLOAD_DIR/SHA256SUMS.txt" "$DOWNLOAD_DIR/release-metadata.json"
 echo "مسیر ذخیره / Saved to: ${DOWNLOAD_DIR}"
 echo "لینک اجرا / Run URL: ${RUN_URL}"

@@ -23,6 +23,10 @@
     "recovery:test": "tsx --test backend/tests/recovery-economics.test.ts",
     "postgres:test": "tsx --test backend/tests/postgres-integration.test.ts",
     "openrouter:test": "tsx --test backend/tests/openrouter-integration.test.ts",
+    "advisor:test": "tsx --test backend/tests/smart-advisor.test.ts",
+    "consolidated:test": "tsx --test backend/tests/final-consolidated.test.ts",
+    "env:validate": "node scripts/validate-env.mjs --mode=ci-build",
+    "secrets:validate": "bash scripts/validate-secrets.sh",
     "providers:diagnose": "tsx backend/src/scripts/provider-diagnostics.ts",
     "prisma:generate": "prisma generate --schema=backend/prisma/schema.prisma"
   },

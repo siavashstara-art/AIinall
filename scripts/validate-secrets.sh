@@ -2,17 +2,19 @@
 # ==============================================================================
 # AIinALL — GitHub Secrets & Environment Boundary Validator
 # ==============================================================================
-# Verifies that all required Android release secret NAMES exist in GitHub
-# without ever printing or inspecting secret values.
+# Dynamically reads scripts/secret-inventory.json and verifies which secret and
+# variable NAMES exist in GitHub without ever printing or inspecting values.
 # ==============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+INVENTORY_FILE="${REPO_ROOT}/scripts/secret-inventory.json"
 GH_ENV_NAME=""
 GH_REPO_FLAG=()
 LOCAL_ONLY="false"
+ALLOW_MISSING_SIGNING="false"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -29,8 +31,11 @@ while [ $# -gt 0 ]; do
     --local-only)
       LOCAL_ONLY="true"
       ;;
+    --allow-missing-signing)
+      ALLOW_MISSING_SIGNING="true"
+      ;;
     -h|--help)
-      echo "Usage: ./scripts/validate-secrets.sh [--repo OWNER/REPO] [--env ENVIRONMENT] [--local-only]"
+      echo "Usage: ./scripts/validate-secrets.sh [--repo OWNER/REPO] [--env ENVIRONMENT] [--local-only] [--allow-missing-signing]"
       exit 0
       ;;
     *)
@@ -43,7 +48,7 @@ done
 
 cd "$REPO_ROOT"
 
-# 1. Always validate local environment templates & VITE_ secret boundaries
+# 1. Always validate local environment templates, inventory & VITE_ secret boundaries
 node scripts/validate-env.mjs --mode=ci-build
 
 if [ "$LOCAL_ONLY" = "true" ]; then
@@ -51,7 +56,7 @@ if [ "$LOCAL_ONLY" = "true" ]; then
   exit 0
 fi
 
-# 2. Verify GitHub CLI & configured secret names
+# 2. Verify GitHub CLI & configured secret/variable names
 if ! command -v gh >/dev/null 2>&1; then
   echo "[ERROR] GitHub CLI (gh) نصب نیست / GitHub CLI is required to verify GitHub Secrets." >&2
   exit 1
@@ -64,52 +69,85 @@ fi
 
 if [ -n "$GH_ENV_NAME" ]; then
   EXISTING_SECRETS="$(gh secret list "${GH_REPO_FLAG[@]}" --env "$GH_ENV_NAME" --json name --jq '.[].name')"
+  EXISTING_VARS="$(gh variable list "${GH_REPO_FLAG[@]}" --env "$GH_ENV_NAME" --json name --jq '.[].name')"
 else
   EXISTING_SECRETS="$(gh secret list "${GH_REPO_FLAG[@]}" --json name --jq '.[].name')"
+  EXISTING_VARS="$(gh variable list "${GH_REPO_FLAG[@]}" --json name --jq '.[].name')"
 fi
 
-has_secret() {
-  printf '%s\n' "$EXISTING_SECRETS" | grep -Fxq "$1"
+has_line() {
+  local haystack="$1"
+  local needle="$2"
+  printf '%s\n' "$haystack" | grep -Fxq "$needle"
 }
 
-REQUIRED_ANDROID_SECRETS=(
-  "ANDROID_KEYSTORE_BASE64"
-  "ANDROID_KEYSTORE_PASSWORD"
-  "ANDROID_KEY_ALIAS"
-  "ANDROID_KEY_PASSWORD"
-)
-
-OPTIONAL_RECOMMENDED_SECRETS=(
-  "ANDROID_EXPECTED_CERT_SHA256"
-  "SESSION_SECRET"
-  "DATABASE_URL"
-  "GEMINI_API_KEY"
-)
+read_inventory_group() {
+  local mode="$1"
+  node -e '
+    const fs = require("node:fs");
+    const inv = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const mode = process.argv[2];
+    const items = inv.variables.filter((v) => {
+      if (mode === "android_required") return v.storage === "github_secret" && v.requiredFor.includes("android-release");
+      if (mode === "auto_secrets") return v.storage === "github_secret" && v.autoGeneratable === true && !v.requiredFor.includes("android-release");
+      if (mode === "owner_secrets") return v.storage === "github_secret" && v.autoGeneratable === false;
+      if (mode === "public_vars") return v.storage === "github_variable";
+      return false;
+    });
+    for (const item of items) console.log(item.name);
+  ' "$INVENTORY_FILE" "$mode"
+}
 
 missing_required=()
-echo "=== وضعیت کلیدهای الزامی انتشار اندروید / Mandatory Android Release Secrets ==="
-for name in "${REQUIRED_ANDROID_SECRETS[@]}"; do
-  if has_secret "$name"; then
+echo "=== کلیدهای الزامی امضای اندروید / Mandatory Android Release Signing Secrets ==="
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  if has_line "$EXISTING_SECRETS" "$name"; then
     echo "  [SET]     $name"
   else
     echo "  [MISSING] $name"
     missing_required+=("$name")
   fi
-done
+done < <(read_inventory_group "android_required")
 
-echo "=== وضعیت کلیدهای اختیاری و بک‌اند / Optional & Backend Secrets ==="
-for name in "${OPTIONAL_RECOMMENDED_SECRETS[@]}"; do
-  if has_secret "$name"; then
+echo "=== کلیدهای خودکار امن اپلیکیشن / Auto-Generatable App Secrets ==="
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  if has_line "$EXISTING_SECRETS" "$name"; then
     echo "  [SET]     $name"
   else
-    echo "  [UNSET]   $name (optional for APK/AAB signing; configure when deploying backend/AI services)"
+    echo "  [UNSET]   $name (run android-release-setup.sh to auto-generate safely)"
   fi
-done
+done < <(read_inventory_group "auto_secrets")
 
-if [ "${#missing_required[@]}" -gt 0 ]; then
+echo "=== کلیدهای اختیاری سرویس‌های بیرونی / Owner-Supplied Third-Party Secrets ==="
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  if has_line "$EXISTING_SECRETS" "$name"; then
+    echo "  [SET]     $name"
+  else
+    echo "  [UNSET]   $name (optional; owner-supplied only)"
+  fi
+done < <(read_inventory_group "owner_secrets")
+
+echo "=== متغیرهای عمومی گیت‌هاب / Public GitHub Variables ==="
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  if has_line "$EXISTING_VARS" "$name"; then
+    echo "  [SET]     $name"
+  else
+    echo "  [UNSET]   $name (public variable)"
+  fi
+done < <(read_inventory_group "public_vars")
+
+if [ "${#missing_required[@]}" -gt 0 ] && [ "$ALLOW_MISSING_SIGNING" != "true" ]; then
   echo "[FAIL] کلیدهای الزامی زیر در گیت‌هاب ثبت نشده‌اند / Missing mandatory GitHub Secrets: ${missing_required[*]}" >&2
   echo "اجرا کنید / Run: ./scripts/android-release-setup.sh" >&2
   exit 1
 fi
 
-echo "[OK] تمام کلیدهای الزامی انتشار اندروید تایید شدند (بدون افشای مقدار) / All mandatory release secrets verified."
+if [ "${#missing_required[@]}" -gt 0 ]; then
+  echo "[WARN] کلیدهای امضای ریلیز هنوز ثبت نشده‌اند (فقط بیلد Debug فعال است): ${missing_required[*]}"
+else
+  echo "[OK] تمام کلیدهای الزامی انتشار اندروید تایید شدند (بدون افشای مقدار) / All mandatory release secrets verified."
+fi

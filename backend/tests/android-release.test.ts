@@ -113,3 +113,54 @@ test('validate-env.mjs passes ci-build secret boundary checks', () => {
   );
   assert.match(output, /\[OK\] Environment & secret-boundary validation passed/);
 });
+
+test('secret-inventory.json v2, secrets-audit.yml, and mobile bootstrap enforce safe automation', () => {
+  const inventory = JSON.parse(readRepoFile('scripts/secret-inventory.json')) as {
+    schemaVersion: number;
+    variables: Array<{ name: string; category: string; autoGeneratable: boolean }>;
+  };
+  assert.equal(inventory.schemaVersion, 2);
+  const byName = new Map(inventory.variables.map((v) => [v.name, v]));
+
+  // App-owned cryptographic secrets must be auto-generatable
+  for (const name of [
+    'SESSION_SECRET',
+    'POSTGRES_PASSWORD',
+    'OPENROUTER_BYOK_ENCRYPTION_SECRET',
+    'TELEGRAM_WEBHOOK_SECRET',
+    'ZARINPAL_WEBHOOK_SECRET',
+  ]) {
+    assert.equal(byName.get(name)?.autoGeneratable, true, `${name} should be autoGeneratable`);
+  }
+
+  // Third-party API keys must never be auto-fabricated
+  for (const name of [
+    'GEMINI_API_KEY',
+    'OPENROUTER_API_KEY',
+    'NABEGHE_API_KEY',
+    'IRANIAN_MEDIA_API_KEY',
+    'TELEGRAM_BOT_TOKEN',
+    'ZARINPAL_MERCHANT_ID',
+  ]) {
+    assert.equal(byName.get(name)?.autoGeneratable, false, `${name} must not be autoGeneratable`);
+  }
+
+  const auditWorkflow = readRepoFile('.github/workflows/secrets-audit.yml');
+  assert.match(auditWorkflow, /workflow_dispatch:/);
+  assert.match(auditWorkflow, /validate-env\.mjs --mode=ci-build/);
+
+  const releaseWorkflow = readRepoFile('.github/workflows/android-release.yml');
+  assert.match(releaseWorkflow, /build_mode:/);
+  assert.match(releaseWorkflow, /npm run openrouter:test/);
+  assert.match(releaseWorkflow, /npm run advisor:test/);
+  assert.match(releaseWorkflow, /npm run consolidated:test/);
+
+  const setupScript = readRepoFile('scripts/android-release-setup.sh');
+  assert.match(setupScript, /--interactive-keys/);
+  assert.match(setupScript, /--auto-secrets-only/);
+  assert.match(setupScript, /OPENROUTER_BYOK_ENCRYPTION_SECRET/);
+  assert.match(setupScript, /TELEGRAM_WEBHOOK_SECRET/);
+  assert.match(setupScript, /ZARINPAL_WEBHOOK_SECRET/);
+  assert.ok(fs.existsSync(path.join(ROOT, 'docs/MOBILE_RELEASE_AUTOMATION_FA.md')));
+});
+

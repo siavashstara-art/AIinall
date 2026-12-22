@@ -3,7 +3,8 @@
  * AIinALL Environment & Secret Boundary Validator
  *
  * Modes:
- *   --mode=ci-build         Validates templates, .gitignore protections, and ensures zero private secrets leak into VITE_*.
+ *   --mode=ci-build         Validates templates, secret inventory schema, .gitignore protections,
+ *                           and ensures zero private secrets leak into VITE_*.
  *   --mode=android-release  Validates all required Android release signing variables are present (never prints values).
  *   --mode=backend-prod     Validates all required backend production variables are present & meet minimum security rules.
  *   --mode=all              Runs ci-build + android-release + backend-prod checks.
@@ -27,11 +28,13 @@ const PRIVATE_KEY_PATTERNS = [
   /API_KEY/i,
   /CLIENT_SECRET/i,
   /TOKEN/i,
+  /MERCHANT_ID/i,
 ];
 
 const REAL_SECRET_LITERAL_PATTERNS = [
   /AIza[0-9A-Za-z\-_]{30,}/,
   /sk-[0-9A-Za-z]{20,}/,
+  /sk-or-v1-[0-9A-Za-z]{20,}/,
   /ghp_[0-9A-Za-z]{30,}/,
   /gho_[0-9A-Za-z]{30,}/,
   /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/,
@@ -67,6 +70,43 @@ function walkFiles(dir, exts, results = []) {
   return results;
 }
 
+function validateSecretInventory(inventoryPath, errors) {
+  if (!fs.existsSync(inventoryPath)) {
+    errors.push('Missing scripts/secret-inventory.json');
+    return null;
+  }
+  let inventory;
+  try {
+    inventory = JSON.parse(fs.readFileSync(inventoryPath, 'utf8'));
+  } catch (err) {
+    errors.push(`Invalid JSON in scripts/secret-inventory.json: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+  if (!Array.isArray(inventory.variables) || inventory.variables.length === 0) {
+    errors.push('scripts/secret-inventory.json must define a non-empty "variables" array');
+    return null;
+  }
+  const seen = new Set();
+  const privateCategories = new Set(['android_signing', 'backend_private', 'third_party_api']);
+  for (const entry of inventory.variables) {
+    if (!entry || typeof entry.name !== 'string' || !/^[A-Z0-9_]+$/.test(entry.name)) {
+      errors.push(`Invalid variable entry name in secret-inventory.json: ${String(entry?.name)}`);
+      continue;
+    }
+    if (seen.has(entry.name)) {
+      errors.push(`Duplicate variable name in secret-inventory.json: ${entry.name}`);
+    }
+    seen.add(entry.name);
+    if (entry.name.startsWith('VITE_') && privateCategories.has(entry.category)) {
+      errors.push(`Inventory boundary violation: private variable ${entry.name} cannot use VITE_ prefix`);
+    }
+    if (entry.category === 'third_party_api' && entry.autoGeneratable === true) {
+      errors.push(`Security rule violation: third_party_api credential ${entry.name} must never be autoGeneratable`);
+    }
+  }
+  return inventory;
+}
+
 function main() {
   const modeArg = process.argv.find((a) => a.startsWith('--mode='));
   const mode = modeArg ? modeArg.slice('--mode='.length) : 'ci-build';
@@ -79,13 +119,12 @@ function main() {
   const errors = [];
   const warnings = [];
 
-  // 1. Validate inventory file exists
+  // 1. Validate inventory file exists and satisfies security rules
   const inventoryPath = path.join(ROOT, 'scripts', 'secret-inventory.json');
-  if (!fs.existsSync(inventoryPath)) {
-    errors.push('Missing scripts/secret-inventory.json');
-  }
+  const inventory = validateSecretInventory(inventoryPath, errors);
 
   // 2. Validate .env.example and .env.production.example exist and contain no real secrets
+  const templateKeys = new Set();
   for (const templateName of ['.env.example', '.env.production.example']) {
     const fullPath = path.join(ROOT, templateName);
     const parsed = parseEnvFile(fullPath);
@@ -101,8 +140,18 @@ function main() {
     }
 
     for (const [key] of parsed.entries) {
+      templateKeys.add(key);
       if (key.startsWith('VITE_') && PRIVATE_KEY_PATTERNS.some((re) => re.test(key))) {
         errors.push(`Private secret variable must NOT use VITE_ prefix in ${templateName}: ${key}`);
+      }
+    }
+  }
+
+  // Ensure every inventoried variable is documented in templates
+  if (inventory && templateKeys.size > 0) {
+    for (const entry of inventory.variables) {
+      if (!templateKeys.has(entry.name)) {
+        errors.push(`Variable ${entry.name} from secret-inventory.json is missing from .env.example / .env.production.example`);
       }
     }
   }

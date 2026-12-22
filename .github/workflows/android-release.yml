@@ -9,6 +9,15 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      build_mode:
+        description: "Build mode: auto (signed if secrets exist, else debug APK), debug-only, or release-signed (strict)"
+        required: false
+        type: choice
+        options:
+          - auto
+          - debug-only
+          - release-signed
+        default: auto
       version_code:
         description: "Optional Android versionCode override (positive integer; defaults to android/version.properties)"
         required: false
@@ -74,6 +83,9 @@ jobs:
           npm run voice:test
           npm run media:test
           npm run i18n:test
+          npm run openrouter:test
+          npm run advisor:test
+          npm run consolidated:test
           npm run android:test
 
       - name: Build production web bundle (public VITE_ variables only)
@@ -149,12 +161,13 @@ jobs:
   build-and-sign-release:
     name: Build, Sign & Verify Release APK + AAB
     needs: validate-and-debug
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && inputs.build_mode != 'debug-only'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     outputs:
+      release_built: ${{ steps.check_signing.outputs.can_sign }}
       version_code: ${{ steps.resolve_version.outputs.version_code }}
       version_name: ${{ steps.resolve_version.outputs.version_name }}
       artifact_name: ${{ steps.resolve_version.outputs.artifact_name }}
@@ -165,7 +178,9 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Validate required Android release signing secrets (names only, zero value exposure)
+        id: check_signing
         env:
+          BUILD_MODE: ${{ inputs.build_mode || 'auto' }}
           HAS_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
           HAS_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
           HAS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
@@ -176,15 +191,40 @@ jobs:
           [ "$HAS_KEYSTORE_PASS" = "true" ] || missing+=("ANDROID_KEYSTORE_PASSWORD")
           [ "$HAS_KEY_ALIAS" = "true" ] || missing+=("ANDROID_KEY_ALIAS")
           [ "$HAS_KEY_PASS" = "true" ] || missing+=("ANDROID_KEY_PASSWORD")
+
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Release signing blocked — missing required GitHub Secrets: ${missing[*]}"
-            echo "Run scripts/android-release-setup.sh from Termux to bootstrap your signing keystore and GitHub Secrets."
-            exit 1
+            echo "can_sign=false" >> "$GITHUB_OUTPUT"
+            if [ "$BUILD_MODE" = "release-signed" ]; then
+              echo "::error::Release signing blocked — missing required GitHub Secrets: ${missing[*]}"
+              echo "Run scripts/android-release-setup.sh (via GitHub Codespaces in phone browser or Termux) to bootstrap signing secrets."
+              exit 1
+            fi
+            {
+              echo "## AIinALL — Debug APK Ready (Signed Release Skipped)"
+              echo ""
+              echo "فایل قابل نصب **Debug APK** در بخش Artifacts همین اجرا آماده دانلود است: \`aiinall-android-debug-${GITHUB_RUN_NUMBER}\`."
+              echo ""
+              echo "برای تولید خودکار **APK و AAB امضاشده (Release)**، این ۴ سکرت هنوز در GitHub Secrets ثبت نشده‌اند:"
+              for secret_name in "${missing[@]}"; do
+                echo "- \`${secret_name}\`"
+              done
+              echo ""
+              echo "ساده‌ترین راه با گوشی: مخزن را در **GitHub Codespaces** یا **Termux** باز کنید و یک بار دستور زیر را اجرا کنید:"
+              echo "\`\`\`bash"
+              echo "bash scripts/android-release-setup.sh"
+              echo "\`\`\`"
+              echo "توجه: نسخه Debug برای تست است و هیچ‌گاه به عنوان نسخه انتشار امضاشده علامت‌گذاری نمی‌شود."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Signing secrets not configured yet (${missing[*]}). Debug APK is available; signed release step skipped in auto mode."
+            exit 0
           fi
+
+          echo "can_sign=true" >> "$GITHUB_OUTPUT"
           echo "All 4 required Android signing secrets are configured."
 
       - name: Resolve & validate Android release version
         id: resolve_version
+        if: steps.check_signing.outputs.can_sign == 'true'
         env:
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
@@ -211,11 +251,13 @@ jobs:
           echo "Resolved release version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
       - name: Setup Node.js 22 LTS
+        if: steps.check_signing.outputs.can_sign == 'true'
         uses: actions/setup-node@6ed8d7ae15ac7845fec5e065c6c64537af950703 # v4.2.0
         with:
           node-version: "22"
 
       - name: Install Node dependencies
+        if: steps.check_signing.outputs.can_sign == 'true'
         run: |
           if [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
@@ -224,6 +266,7 @@ jobs:
           fi
 
       - name: Build production web bundle & sync Capacitor Android
+        if: steps.check_signing.outputs.can_sign == 'true'
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
           VITE_APP_NAME: ${{ vars.VITE_APP_NAME || 'AIinALL' }}
@@ -233,12 +276,14 @@ jobs:
           npx cap sync android
 
       - name: Setup JDK 21 (Temurin)
+        if: steps.check_signing.outputs.can_sign == 'true'
         uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: "temurin"
           java-version: "21"
 
       - name: Setup Android SDK (API 35 & Build-Tools 35.0.0)
+        if: steps.check_signing.outputs.can_sign == 'true'
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -253,11 +298,13 @@ jobs:
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
 
       - name: Setup Gradle & validate Gradle Wrapper integrity
+        if: steps.check_signing.outputs.can_sign == 'true'
         uses: gradle/actions/setup-gradle@417ae3ccd767c252f5661f1ace9f835f967918e0 # v4.3.1
         with:
           validate-wrappers: true
 
       - name: Materialize temporary release keystore outside workspace
+        if: steps.check_signing.outputs.can_sign == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -275,6 +322,7 @@ jobs:
           echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
 
       - name: Run release unit tests & build signed APK + AAB
+        if: steps.check_signing.outputs.can_sign == 'true'
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -292,6 +340,7 @@ jobs:
 
       - name: Verify APK & AAB cryptographic signatures and signing identity consistency
         id: verify_signatures
+        if: steps.check_signing.outputs.can_sign == 'true'
         env:
           ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
         run: |
@@ -303,6 +352,7 @@ jobs:
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Package release artifacts, checksums, metadata & release notes
+        if: steps.check_signing.outputs.can_sign == 'true'
         env:
           VERSION_CODE: ${{ steps.resolve_version.outputs.version_code }}
           VERSION_NAME: ${{ steps.resolve_version.outputs.version_name }}
@@ -387,6 +437,7 @@ jobs:
           rm -rf "${RUNNER_TEMP}/aiinall-signing"
 
       - name: Upload verified signed release artifacts
+        if: steps.check_signing.outputs.can_sign == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.resolve_version.outputs.artifact_name }}
@@ -400,7 +451,7 @@ jobs:
           if-no-files-found: error
 
       - name: Write release summary report
-        if: always()
+        if: always() && steps.check_signing.outputs.can_sign == 'true'
         run: |
           if [ -f release-artifacts/release/RELEASE_NOTES.md ]; then
             cat release-artifacts/release/RELEASE_NOTES.md >> "$GITHUB_STEP_SUMMARY"
@@ -412,7 +463,7 @@ jobs:
   publish-github-release:
     name: Create GitHub Release (Explicitly Enabled)
     needs: build-and-sign-release
-    if: github.event_name == 'workflow_dispatch' && inputs.create_github_release == true
+    if: github.event_name == 'workflow_dispatch' && inputs.create_github_release == true && needs.build-and-sign-release.outputs.release_built == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
