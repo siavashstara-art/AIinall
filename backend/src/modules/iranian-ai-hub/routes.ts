@@ -103,6 +103,70 @@ const openModelsQuerySchema = z.object({
     .optional(),
 });
 
+const networkActorTypeSchema = z.enum([
+  'MODEL_CREATOR',
+  'AI_SERVICE_PLATFORM',
+  'API_PROVIDER_AGGREGATOR',
+  'INFRASTRUCTURE_CLOUD_GPU',
+  'RESEARCH_ACADEMIC_TEAM',
+  'STARTUP_INNOVATOR',
+  'OFFICIAL_PARTNER',
+]);
+
+const networkConnectionStatusSchema = z.enum([
+  'LISTED',
+  'VERIFIED_PROFILE',
+  'API_DOCUMENTED',
+  'AWAITING_API_ACCESS',
+  'TECHNICALLY_CONNECTED',
+  'LIVE_TESTED',
+  'OFFICIAL_PARTNER',
+]);
+
+const networkFilterQuerySchema = z.object({
+  search: z.string().max(120).optional(),
+  actorType: networkActorTypeSchema.optional(),
+  country: z.enum(['IRAN', 'GLOBAL']).optional(),
+  serviceType: z.string().max(60).optional(),
+  connectionStatus: networkConnectionStatusSchema.optional(),
+});
+
+const networkRequestTypeSchema = z.enum([
+  'PLATFORM_INTRODUCTION',
+  'MODEL_OR_API_INTRODUCTION',
+  'TECHNICAL_CONNECTION',
+  'COMMERCIAL_PARTNERSHIP',
+  'RESEARCH_COLLABORATION',
+  'ACHIEVEMENT_OR_PRODUCT',
+  'PROFILE_CORRECTION',
+]);
+
+const createNetworkRequestSchema = z.object({
+  requestType: networkRequestTypeSchema,
+  organizationName: z.string().min(2).max(160),
+  contactName: z.string().min(2).max(120),
+  contactEmailOrHandle: z.string().min(3).max(180),
+  officialWebsite: z.string().url().max(300),
+  apiDocsUrl: z.string().url().max(300).nullable().optional(),
+  actorType: networkActorTypeSchema,
+  country: z.enum(['IRAN', 'GLOBAL']).default('IRAN'),
+  summary: z.string().min(10).max(2000),
+  evidenceUrls: z.array(z.string().url().max(300)).max(5).optional(),
+  requestedProfileId: z.string().max(100).nullable().optional(),
+});
+
+const networkModerationStatusSchema = z.enum([
+  'PENDING_REVIEW',
+  'NEEDS_CLARIFICATION',
+  'APPROVED_VERIFIED',
+  'REJECTED',
+]);
+
+const reviewNetworkRequestSchema = z.object({
+  moderationStatus: networkModerationStatusSchema,
+  adminReviewNote: z.string().max(1000).nullable().optional(),
+});
+
 export function registerIranianAiHubRoutes(
   app: FastifyInstance,
   hubService: IranianAiHubService,
@@ -190,6 +254,111 @@ export function registerIranianAiHubRoutes(
     const comparison = hubService.getComparisonMatrix();
     return reply.send(comparison);
   });
+
+  // --- Iranian AI Network & Solidarity Manifesto ---
+  app.get('/api/v1/iranian-ai-hub/manifesto', async (_req: FastifyRequest, reply: FastifyReply) => {
+    return reply.send({ manifesto: hubService.getManifesto() });
+  });
+
+  app.get('/api/v1/iranian-ai-hub/network', async (req: FastifyRequest, reply: FastifyReply) => {
+    const parsed = networkFilterQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Invalid query parameters for Iranian AI Network filter.');
+    }
+    const result = hubService.listNetworkProfiles(parsed.data);
+    return reply.send({
+      count: result.profiles.length,
+      profiles: result.profiles,
+      summary: result.summary,
+    });
+  });
+
+  if (options?.authService && options?.authzService) {
+    const { authService, authzService } = options;
+
+    app.post(
+      '/api/v1/iranian-ai-hub/network/requests',
+      { preHandler: [authService.authenticate] },
+      async (req, reply) => {
+        const parsed = createNetworkRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Invalid collaboration or profile request payload.');
+        }
+        const request = await hubService.createNetworkRequest(
+          req.auth!.userId,
+          parsed.data,
+          req.correlationId,
+        );
+        return reply.status(201).send({ request });
+      },
+    );
+
+    app.get(
+      '/api/v1/iranian-ai-hub/network/requests/mine',
+      { preHandler: [authService.authenticate] },
+      async (req, reply) => {
+        const requests = await hubService.listMyNetworkRequests(req.auth!.userId);
+        return reply.send({ count: requests.length, requests });
+      },
+    );
+
+    app.get(
+      '/api/v1/iranian-ai-hub/network/admin/requests',
+      {
+        preHandler: [
+          authService.authenticate,
+          authzService.requirePermission(PERMISSION_CODES.ADMIN_PROVIDERS_MANAGE),
+        ],
+      },
+      async (req, reply) => {
+        const parsed = z
+          .object({ status: networkModerationStatusSchema.optional() })
+          .safeParse(req.query);
+        if (!parsed.success) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Invalid moderation status filter.');
+        }
+        const requests = await hubService.listAdminNetworkRequests(parsed.data.status);
+        return reply.send({ count: requests.length, requests });
+      },
+    );
+
+    app.patch(
+      '/api/v1/iranian-ai-hub/network/admin/requests/:id',
+      {
+        preHandler: [
+          authService.authenticate,
+          authzService.requirePermission(PERMISSION_CODES.ADMIN_PROVIDERS_MANAGE),
+        ],
+      },
+      async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+        const parsed = reviewNetworkRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Invalid moderation review payload.');
+        }
+        const request = await hubService.reviewNetworkRequest(
+          req.params.id,
+          req.auth!.userId,
+          parsed.data,
+          req.correlationId,
+        );
+        return reply.send({ request });
+      },
+    );
+  }
+
+  app.get(
+    '/api/v1/iranian-ai-hub/network/:id',
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const profile = hubService.getNetworkProfile(req.params.id);
+      if (!profile) {
+        return reply.status(404).send({
+          code: 'NOT_FOUND',
+          message: `Iranian AI Network profile '${req.params.id}' not found.`,
+        });
+      }
+      return reply.send({ profile });
+    },
+  );
 
   // --- Iranian & Open-Weight Image/Video Editing Connectors ---
   if (options?.mediaConnectors) {

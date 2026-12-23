@@ -45,6 +45,9 @@ export const EngineeringCouncilPanel: React.FC<EngineeringCouncilPanelProps> = (
   const [chatRole, setChatRole] = useState<'claude' | 'deepseek' | 'chatgpt'>('claude');
   const [chatMessage, setChatMessage] = useState('');
 
+  // Inline delete confirmation (iframe-safe)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setStatusMsg(null);
@@ -55,8 +58,8 @@ export const EngineeringCouncilPanel: React.FC<EngineeringCouncilPanelProps> = (
       ]);
       setOverview(ov);
       setWorkspaces(wsp.workspaces);
-      if (wsp.workspaces.length > 0 && !activeWorkspace) {
-        setActiveWorkspace(wsp.workspaces[0]);
+      if (wsp.workspaces.length > 0) {
+        setActiveWorkspace((prev) => prev ?? wsp.workspaces[0]);
       }
     } catch (err) {
       setStatusMsg({
@@ -66,7 +69,7 @@ export const EngineeringCouncilPanel: React.FC<EngineeringCouncilPanelProps> = (
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace]);
+  }, []);
 
   useEffect(() => {
     void loadData();
@@ -143,7 +146,11 @@ export const EngineeringCouncilPanel: React.FC<EngineeringCouncilPanelProps> = (
   };
 
   const handleDeleteWorkspace = async (id: string) => {
-    if (!window.confirm(isFa ? 'آیا از حذف این فضای کاری مطمئن هستید؟' : 'Are you sure you want to delete this workspace?')) return;
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
+    setConfirmDeleteId(null);
     try {
       await apiClient.deleteCouncilWorkspace(id);
       setWorkspaces((prev) => prev.filter((w) => w.id !== id));
@@ -177,9 +184,13 @@ export const EngineeringCouncilPanel: React.FC<EngineeringCouncilPanelProps> = (
               {isFa ? 'کلود · دیپ‌سیک · چت‌گپ (شورای توسعه محصول و نرم‌افزار)' : 'Claude · DeepSeek · ChatGPT (Software & Product Council)'}
             </h1>
             <p className="text-xs text-[#9BA9C6] mt-1 max-w-2xl">
-              {isFa
-                ? 'یک فضای کاری واقعی مهندسی نرم‌افزار با ارکستراسیون مدل‌های پیشرفته برای معماری، پیاده‌سازی، تحلیل الگوریتم و ممیزی امنیت.'
-                : 'A real multi-model software engineering workspace orchestrating Claude, DeepSeek, and ChatGPT for robust architecture, coding, and security audits.'}
+              {overview?.aiGatewayStatus === 'LIVE'
+                ? isFa
+                  ? 'درگاه هوش مصنوعی زنده متصل است؛ پاسخ‌ها از طریق ارائه‌دهنده فعال ثبت و ذخیره می‌شوند.'
+                  : 'Live AI Gateway connected; responses execute through the active provider and persist per user.'
+                : isFa
+                  ? 'در دست کدنویسی / پیش‌نمایش آفلاین: تا زمان تنظیم کلید API در سرور، درخواست‌ها بدون خروجی جعلی ذخیره می‌شوند.'
+                  : 'In development / offline preview: requests persist per user without fabricated live model outputs until an API key is configured.'}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -298,17 +309,36 @@ export const EngineeringCouncilPanel: React.FC<EngineeringCouncilPanelProps> = (
                     <p className="font-semibold text-white text-xs">{w.projectName}</p>
                     <p className="text-[10px] text-[#8A99BA] line-clamp-1">{w.description}</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteWorkspace(w.id);
-                    }}
-                    className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
-                    title={isFa ? 'حذف فضای کاری' : 'Delete workspace'}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {confirmDeleteId === w.id ? (
+                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteWorkspace(w.id)}
+                        className="rounded bg-rose-500/20 px-2 py-1 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+                      >
+                        {isFa ? 'تأیید حذف' : 'Confirm'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded bg-white/[0.06] px-2 py-1 text-[10px] text-[#CBD5E1] hover:bg-white/[0.12] cursor-pointer"
+                      >
+                        {isFa ? 'لغو' : 'Cancel'}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteWorkspace(w.id);
+                      }}
+                      className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
+                      title={isFa ? 'حذف فضای کاری' : 'Delete workspace'}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
               {workspaces.length === 0 && (

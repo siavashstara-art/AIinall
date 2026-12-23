@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   getLocaleDirection,
   isSupportedLocale,
@@ -24,16 +24,19 @@ import type {
 } from './types/tavana';
 import { AppShell } from './components/layout/AppShell';
 import { ChatScreen } from './screens/ChatScreen';
-import { CompareScreen } from './screens/CompareScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
-import { DeveloperApiScreen } from './screens/DeveloperApiScreen';
-import { ModelsScreen } from './screens/ModelsScreen';
-import { IranianAiHubScreen } from './screens/IranianAiHubScreen';
-import { SmartAdvisorScreen } from './screens/SmartAdvisorScreen';
-import { EcosystemHubScreen } from './screens/EcosystemHubScreen';
-import { SettingsScreen } from './screens/SettingsScreen';
-import { WalletScreen } from './screens/WalletScreen';
 import { WelcomeScreen } from './screens/WelcomeScreen';
+
+const CompareScreen = lazy(() => import('./screens/CompareScreen').then((m) => ({ default: m.CompareScreen })));
+const CouncilScreen = lazy(() => import('./screens/CouncilScreen').then((m) => ({ default: m.CouncilScreen })));
+const DeveloperApiScreen = lazy(() => import('./screens/DeveloperApiScreen').then((m) => ({ default: m.DeveloperApiScreen })));
+const EcosystemHubScreen = lazy(() => import('./screens/EcosystemHubScreen').then((m) => ({ default: m.EcosystemHubScreen })));
+const FutureLabsScreen = lazy(() => import('./screens/FutureLabsScreen').then((m) => ({ default: m.FutureLabsScreen })));
+const IranianAiHubScreen = lazy(() => import('./screens/IranianAiHubScreen').then((m) => ({ default: m.IranianAiHubScreen })));
+const ModelsScreen = lazy(() => import('./screens/ModelsScreen').then((m) => ({ default: m.ModelsScreen })));
+const SettingsScreen = lazy(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })));
+const SmartAdvisorScreen = lazy(() => import('./screens/SmartAdvisorScreen').then((m) => ({ default: m.SmartAdvisorScreen })));
+const WalletScreen = lazy(() => import('./screens/WalletScreen').then((m) => ({ default: m.WalletScreen })));
 
 const LOCALE_STORAGE_KEY = 'tavana_locale';
 
@@ -487,100 +490,124 @@ export default function App() {
         />
       )}
 
-      {activeScreen === 'models' && (
-        <ModelsScreen
-          locale={locale}
-          t={t}
-          models={models}
-          selectedModelCode={selectedModelCode}
-          onSelectModel={(model) => {
-            setSelectedModelCode(model.code);
-            setProfile(model.routingProfile);
-          }}
-          isLoading={isLoadingWorkspace}
-        />
-      )}
+      <Suspense
+        fallback={
+          <div className="py-16 text-center text-sm text-[#8A99BA]">
+            {t.loading}
+          </div>
+        }
+      >
+        {activeScreen === 'council' && (
+          <CouncilScreen
+            locale={locale}
+            userTier={voiceEntitlement?.tierCode ?? 'FREE'}
+            onNavigateToWallet={() => setActiveScreen('wallet')}
+          />
+        )}
 
-      {activeScreen === 'smart-advisor' && (
-        <SmartAdvisorScreen
-          locale={locale}
-          models={models}
-          selectedModelCode={selectedModelCode}
-          onUseWorkflow={({ prompt: wfPrompt, profile: wfProfile, maxOutputTokens: wfTokens, modelCode }) => {
-            if (typeof wfPrompt === 'string') setPrompt(wfPrompt);
-            setProfile(wfProfile);
-            if (typeof wfTokens === 'number') setMaxOutputTokens(wfTokens);
-            if (modelCode) setSelectedModelCode(modelCode);
-            setActiveScreen('chat');
-          }}
-          onOpenCompare={() => setActiveScreen('compare')}
-        />
-      )}
+        {activeScreen === 'labs' && (
+          <FutureLabsScreen
+            locale={locale}
+            userTier={voiceEntitlement?.tierCode ?? 'FREE'}
+            onNavigateToWallet={() => setActiveScreen('wallet')}
+          />
+        )}
 
-      {activeScreen === 'ecosystem' && (
-        <EcosystemHubScreen
-          locale={locale}
-          onNavigateToWallet={() => setActiveScreen('wallet')}
-        />
-      )}
+        {activeScreen === 'models' && (
+          <ModelsScreen
+            locale={locale}
+            t={t}
+            models={models}
+            selectedModelCode={selectedModelCode}
+            onSelectModel={(model) => {
+              setSelectedModelCode(model.code);
+              setProfile(model.routingProfile);
+            }}
+            isLoading={isLoadingWorkspace}
+          />
+        )}
 
-      {activeScreen === 'iranian-hub' && <IranianAiHubScreen locale={locale} />}
+        {activeScreen === 'smart-advisor' && (
+          <SmartAdvisorScreen
+            locale={locale}
+            models={models}
+            selectedModelCode={selectedModelCode}
+            onUseWorkflow={({ prompt: wfPrompt, profile: wfProfile, maxOutputTokens: wfTokens, modelCode }) => {
+              if (typeof wfPrompt === 'string') setPrompt(wfPrompt);
+              setProfile(wfProfile);
+              if (typeof wfTokens === 'number') setMaxOutputTokens(wfTokens);
+              if (modelCode) setSelectedModelCode(modelCode);
+              setActiveScreen('chat');
+            }}
+            onOpenCompare={() => setActiveScreen('compare')}
+          />
+        )}
 
-      {activeScreen === 'compare' && (
-        <CompareScreen
-          locale={locale}
-          t={t}
-          models={models}
-          maxOutputTokens={maxOutputTokens}
-        />
-      )}
+        {activeScreen === 'ecosystem' && (
+          <EcosystemHubScreen
+            locale={locale}
+            onNavigateToWallet={() => setActiveScreen('wallet')}
+          />
+        )}
 
-      {activeScreen === 'wallet' && (
-        <WalletScreen
-          locale={locale}
-          t={t}
-          wallet={wallet}
-          transactions={transactions}
-          voiceEntitlement={voiceEntitlement}
-          mediaEntitlement={mediaEntitlement}
-          subscriptionSnapshots={subscriptionSnapshots}
-          isLoading={isLoadingWorkspace}
-          onRefresh={() => void refreshWorkspace()}
-          onWalletUpdated={setWallet}
-        />
-      )}
+        {activeScreen === 'iranian-hub' && <IranianAiHubScreen locale={locale} />}
 
-      {activeScreen === 'developer' && (
-        <DeveloperApiScreen
-          locale={locale}
-          t={t}
-          apiKeys={apiKeys}
-          usage={usage}
-          isLoading={isLoadingWorkspace}
-          onRefresh={() => void refreshWorkspace()}
-          onKeyCreated={(created) => setApiKeys((prev) => [created, ...prev])}
-          onKeyUpdated={(updated) =>
-            setApiKeys((prev) => prev.map((k) => (k.id === updated.id ? updated : k)))
-          }
-        />
-      )}
+        {activeScreen === 'compare' && (
+          <CompareScreen
+            locale={locale}
+            t={t}
+            models={models}
+            maxOutputTokens={maxOutputTokens}
+          />
+        )}
 
-      {activeScreen === 'settings' && (
-        <SettingsScreen
-          locale={locale}
-          onChangeLocale={handleChangeLocale}
-          t={t}
-          user={user}
-          onUserUpdated={setUser}
-          voiceEntitlement={voiceEntitlement}
-          onRefreshWorkspace={() => void refreshWorkspace()}
-          profile={profile}
-          onChangeProfile={setProfile}
-          maxOutputTokens={maxOutputTokens}
-          onChangeMaxOutputTokens={setMaxOutputTokens}
-          onLogout={handleLogout}
-        />
-      )}
+        {activeScreen === 'wallet' && (
+          <WalletScreen
+            locale={locale}
+            t={t}
+            wallet={wallet}
+            transactions={transactions}
+            voiceEntitlement={voiceEntitlement}
+            mediaEntitlement={mediaEntitlement}
+            subscriptionSnapshots={subscriptionSnapshots}
+            isLoading={isLoadingWorkspace}
+            onRefresh={() => void refreshWorkspace()}
+            onWalletUpdated={setWallet}
+          />
+        )}
+
+        {activeScreen === 'developer' && (
+          <DeveloperApiScreen
+            locale={locale}
+            t={t}
+            apiKeys={apiKeys}
+            usage={usage}
+            isLoading={isLoadingWorkspace}
+            onRefresh={() => void refreshWorkspace()}
+            onKeyCreated={(created) => setApiKeys((prev) => [created, ...prev])}
+            onKeyUpdated={(updated) =>
+              setApiKeys((prev) => prev.map((k) => (k.id === updated.id ? updated : k)))
+            }
+          />
+        )}
+
+        {activeScreen === 'settings' && (
+          <SettingsScreen
+            locale={locale}
+            onChangeLocale={handleChangeLocale}
+            t={t}
+            user={user}
+            onUserUpdated={setUser}
+            voiceEntitlement={voiceEntitlement}
+            onRefreshWorkspace={() => void refreshWorkspace()}
+            profile={profile}
+            onChangeProfile={setProfile}
+            maxOutputTokens={maxOutputTokens}
+            onChangeMaxOutputTokens={setMaxOutputTokens}
+            onLogout={handleLogout}
+          />
+        )}
+      </Suspense>
     </AppShell>
   );
 }

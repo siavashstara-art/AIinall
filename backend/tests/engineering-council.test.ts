@@ -118,7 +118,8 @@ test('Script 20: Engineering Council (Claude, DeepSeek, ChatGPT): overview, enti
     });
     assert.equal(reviewRes.statusCode, 200);
     const revBody = JSON.parse(reviewRes.body);
-    assert.equal(revBody.reviewReport.status, 'APPROVED_FOR_RELEASE');
+    assert.equal(revBody.reviewReport.status, 'PENDING_LIVE_REVIEW');
+    assert.equal(revBody.reviewReport.providerStatus, 'SIMULATED_OFFLINE');
     assert.equal(revBody.workspace.testResults.length >= 1, true);
 
     // 5. Deletion / Erasure

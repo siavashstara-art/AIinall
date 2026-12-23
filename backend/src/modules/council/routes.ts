@@ -57,7 +57,7 @@ export function registerCouncilRoutes(
     '/api/v1/council/workspaces',
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
-      const workspaces = council.listWorkspaces(req.auth!.userId);
+      const workspaces = await council.listWorkspaces(req.auth!.userId);
       return reply.send({ count: workspaces.length, workspaces });
     },
   );
@@ -68,7 +68,7 @@ export function registerCouncilRoutes(
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const workspace = council.getWorkspace(req.auth!.userId, id);
+      const workspace = await council.getWorkspace(req.auth!.userId, id);
       return reply.send({ workspace });
     },
   );

@@ -35,6 +35,7 @@
     "music:test": "tsx --test backend/tests/music-studio.test.ts",
     "marketplace:test": "tsx --test backend/tests/ai-marketplace.test.ts",
     "video:test": "tsx --test backend/tests/video-translation.test.ts",
+    "network:test": "tsx --test backend/tests/iranian-ai-network.test.ts",
     "env:validate": "node scripts/validate-env.mjs --mode=ci-build",
     "secrets:validate": "bash scripts/validate-secrets.sh",
     "providers:diagnose": "tsx backend/src/scripts/provider-diagnostics.ts",

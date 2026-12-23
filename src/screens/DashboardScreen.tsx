@@ -98,16 +98,15 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   isSubmittingChat,
 }) => {
   const isFa = locale === 'fa' || locale === 'ar';
-  const providerSummary = health?.providers?.[0];
-  const providerReady = providerSummary && providerSummary.status === 'HEALTHY';
+  const providerReady = Boolean(health?.providers?.some((p) => p.status === 'HEALTHY'));
 
   // Calculator State
   const [calcTokens, setCalcTokens] = useState<number>(1000);
   const [calcModel, setCalcModel] = useState<string>(selectedModelCode || 'openai/gpt-4o-mini');
 
   const selectedModelObj = models.find((m) => m.code === (calcModel || selectedModelCode)) || models[0];
-  const inputRate = selectedModelObj ? Number(selectedModelObj.inputRatePer1MMinor) / 100 : 25000;
-  const outputRate = selectedModelObj ? Number(selectedModelObj.outputRatePer1MMinor) / 100 : 75000;
+  const inputRate = selectedModelObj?.pricing ? Number(selectedModelObj.pricing.inputPricePer1MMinor) / 100 : 25000;
+  const outputRate = selectedModelObj?.pricing ? Number(selectedModelObj.pricing.outputPricePer1MMinor) / 100 : 75000;
   const calculatedCost = Math.max(1, Math.round(((calcTokens * 0.4 * inputRate) + (calcTokens * 0.6 * outputRate)) / 1_000_000));
   const proxyCost = Math.round(calculatedCost * 2.8);
   const calculatedSavings = Math.max(0, proxyCost - calculatedCost);
@@ -135,15 +134,15 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       Icon: MessageSquare,
     },
     {
-      id: 'council',
-      titleFa: 'شورای مهندسی ۳ مدله',
-      titleEn: 'Engineering Council',
-      descFa: 'همکاری کلود، دیپ‌سیک و چت‌جی‌پی‌تی برای ممیزی کد.',
-      descEn: 'Claude + DeepSeek + ChatGPT triple-model QA & code.',
+      id: 'models',
+      titleFa: 'کاتالوگ و تعرفه مدل‌ها',
+      titleEn: 'Model Catalog & Pricing',
+      descFa: 'مشاهده مدل‌های فعال، ظرفیت کانتکس و نرخ دقیق توکن.',
+      descEn: 'Browse active models, context limits, and exact token rates.',
       badgeFa: 'عملیاتی',
       badgeEn: 'Live',
       badgeColor: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
-      Icon: Users,
+      Icon: Cpu,
     },
     {
       id: 'smart-advisor',
@@ -197,9 +196,15 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       <div className="flex flex-col gap-4 border-b border-white/[0.08] pb-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#6EE7B7]">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              {isFa ? '🟢 اکوسیستم فعال و پایدار' : '🟢 Ecosystem Live & Stable'}
+            <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+              providerReady
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-[#6EE7B7]'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+            }`}>
+              <span className={`h-2 w-2 rounded-full ${providerReady ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+              {providerReady
+                ? isFa ? 'درگاه هوش مصنوعی متصل' : 'AI Gateway Connected'
+                : isFa ? 'هسته عملیاتی · در انتظار اتصال کلید API' : 'Core Live · Awaiting AI API Key'}
             </span>
             <span className="text-xs text-[#8A99BA]">
               {isFa ? 'پلتفرم جامع هوش مصنوعی AIinALL' : 'AIinALL Multi-Model AI Platform'}
@@ -366,7 +371,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             >
               {models.map((m) => (
                 <option key={m.code} value={m.code}>
-                  {m.name} ({m.routingProfile})
+                  {m.displayName} ({m.routingProfile})
                 </option>
               ))}
             </select>
@@ -455,23 +460,32 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               </span>
             </div>
             <h3 className="text-base font-bold text-white">
-              {isFa ? 'استودیوهای موسیقی، ترجمه ویدیو و مارکت‌پلیس هوش مصنوعی' : 'Music Studio, Video Subtitles & AI Marketplace'}
+              {isFa ? 'شورای مهندسی، دپارتمان‌ها، موسیقی، ترجمه ویدیو و مارکت‌پلیس' : 'Councils, Departments, Music, Video & Marketplace'}
             </h3>
             <p className="max-w-2xl text-xs leading-5 text-[#9BA9C6]">
               {isFa
-                ? 'برای خلوت ماندن صفحه اصلی، استودیوهای تولید موسیقی هوشمند (اسکریپت ۲۲)، ترجمه ویدیو (اسکریپت ۲۴) و مارکت‌پلیس به آزمایشگاه منتقل شده‌اند و هیچ قابلیتی حذف نگردیده است.'
-                : 'To keep the main screen clean, future capabilities requiring cloud GPU infrastructure are organized inside the Future Labs tab.'}
+                ? 'هیچ قابلیتی حذف نشده است؛ برای خلوت ماندن صفحه اصلی، بخش‌های «در دست کدنویسی» و «قابلیت‌های آینده» در منوی فرعی آزمایشگاه قرار گرفته‌اند.'
+                : 'Nothing was deleted; in-coding and future modules live cleanly inside the secondary Labs menu so the main screen stays fast and uncluttered.'}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onNavigate('ecosystem')}
-            className="inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-xl bg-[#7C5CFF] px-4 text-xs font-semibold text-white shadow-md shadow-[#7C5CFF]/20 hover:bg-[#6D4CEB] transition-colors cursor-pointer"
-          >
-            <span>{isFa ? 'مشاهده آزمایشگاه آینده' : 'Explore Future Labs'}</span>
-            <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('council')}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer"
+            >
+              <span>{isFa ? 'شورای مهندسی (در دست کدنویسی)' : 'Council (In Coding)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('labs')}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#7C5CFF] px-4 text-xs font-semibold text-white shadow-md shadow-[#7C5CFF]/20 hover:bg-[#6D4CEB] transition-colors cursor-pointer"
+            >
+              <span>{isFa ? 'آزمایشگاه قابلیت‌های آینده' : 'Future Labs'}</span>
+              <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
+            </button>
+          </div>
         </div>
       </section>
     </div>

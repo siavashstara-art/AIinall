@@ -11,7 +11,6 @@ import {
   renderOAuthCallbackHtml,
 } from './backend/src/modules/code-studio/github.ts';
 import { loadConfig } from './backend/src/modules/configuration/env.ts';
-import { createGeminiProviderIfConfigured } from './backend/src/modules/providers/gemini-adapter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -59,12 +58,6 @@ async function startServer(): Promise<void> {
     config: backendConfig,
     seedDefaults: storageDriver === 'memory',
   });
-
-  // Register real Gemini Interactions API provider automatically when GEMINI_API_KEY is configured
-  const geminiAdapter = createGeminiProviderIfConfigured(process.env);
-  if (geminiAdapter) {
-    backend.services.providers.register(geminiAdapter);
-  }
 
   await backend.app.ready();
 
@@ -133,8 +126,9 @@ async function startServer(): Promise<void> {
   }
 
   const server = app.listen(port, '0.0.0.0', () => {
+    backend.services.sweeper.start(backendConfig.sweeper.intervalMs);
     console.log(
-      `TAVANA AI full-stack server listening on http://0.0.0.0:${port} (storage=${storageDriver}, authoritativePostgreSQL=${storageDriver === 'prisma'})`,
+      `TAVANA AI full-stack server listening on http://0.0.0.0:${port} (storage=${storageDriver}, authoritativePostgreSQL=${storageDriver === 'prisma'}, connectedProviders=${backend.services.providers.listReadyAdapters().length})`,
     );
   });
 

@@ -20,8 +20,25 @@ import { BidiText } from '../components/design-system/BidiText';
 import { Button } from '../components/design-system/Button';
 import { SegmentedControl } from '../components/design-system/SegmentedControl';
 import { Surface } from '../components/design-system/Surface';
+import { IranianAiNetworkPanel } from '../components/iranian-ai/IranianAiNetworkPanel';
+import { GpuBrokeragePanel } from '../components/iranian-ai/GpuBrokeragePanel';
+import { AiBattleArenaPanel } from '../components/iranian-ai/AiBattleArenaPanel';
+import { ChatAgentBuilderPanel } from '../components/iranian-ai/ChatAgentBuilderPanel';
+import { SponsoredAdsPanel } from '../components/iranian-ai/SponsoredAdsPanel';
+import { GoldenScriptsPanel } from '../components/iranian-ai/GoldenScriptsPanel';
 
-type HubTab = 'providers' | 'media-edit' | 'open-models' | 'compare' | 'telegram';
+type HubTab =
+  | 'network'
+  | 'agent-builder'
+  | 'golden-scripts'
+  | 'gpu-brokerage'
+  | 'battle-arena'
+  | 'sponsored-ads'
+  | 'providers'
+  | 'media-edit'
+  | 'open-models'
+  | 'compare'
+  | 'telegram';
 
 const MEDIA_EDIT_OPS = [
   'REMOVE_BG',
@@ -53,7 +70,7 @@ function safeExternalUrl(raw: unknown): string | null {
 
 export const IranianAiHubScreen: React.FC<IranianAiHubScreenProps> = ({ locale }) => {
   const isFa = locale === 'fa' || locale === 'ar';
-  const [tab, setTab] = useState<HubTab>('providers');
+  const [tab, setTab] = useState<HubTab>('network');
   const [search, setSearch] = useState('');
   const [connectionFilter, setConnectionFilter] = useState('ALL');
   const [pricingFilter, setPricingFilter] = useState('ALL');
@@ -269,6 +286,12 @@ export const IranianAiHubScreen: React.FC<IranianAiHubScreenProps> = ({ locale }
         value={tab}
         onChange={setTab}
         options={[
+          { value: 'network', label: isFa ? 'خانواده هوش مصنوعی ایران' : 'Iranian AI Network' },
+          { value: 'agent-builder', label: isFa ? 'دستیار ساخت ایجنت' : 'AI Agent Builder' },
+          { value: 'golden-scripts', label: isFa ? 'اسکریپت‌های طلایی ⭐' : 'Golden Scripts ⭐' },
+          { value: 'gpu-brokerage', label: isFa ? 'مشاوره و فروش GPU' : 'GPU Brokerage' },
+          { value: 'battle-arena', label: isFa ? 'جنگ هوش مصنوعی (Arena)' : 'AI Battle Arena' },
+          { value: 'sponsored-ads', label: isFa ? 'تبلیغات و اسپانسرینگ' : 'Sponsored Ads' },
           { value: 'providers', label: isFa ? 'سرویس‌های ایرانی' : 'Iranian Services' },
           { value: 'media-edit', label: isFa ? 'ویرایش تصویر و ویدیو' : 'Image & Video Edit' },
           { value: 'open-models', label: isFa ? 'مدل‌های آزاد و رایگان' : 'Free & Open' },
@@ -277,6 +300,13 @@ export const IranianAiHubScreen: React.FC<IranianAiHubScreenProps> = ({ locale }
         ]}
         className="w-full sm:w-auto"
       />
+
+      {tab === 'network' && <IranianAiNetworkPanel locale={locale} />}
+      {tab === 'agent-builder' && <ChatAgentBuilderPanel isFa={isFa} />}
+      {tab === 'golden-scripts' && <GoldenScriptsPanel isFa={isFa} />}
+      {tab === 'gpu-brokerage' && <GpuBrokeragePanel isFa={isFa} />}
+      {tab === 'battle-arena' && <AiBattleArenaPanel isFa={isFa} />}
+      {tab === 'sponsored-ads' && <SponsoredAdsPanel isFa={isFa} />}
 
       {error && (
         <Surface variant="subtle" className="p-4 border border-amber-500/30 text-sm text-amber-200 flex items-center gap-2">

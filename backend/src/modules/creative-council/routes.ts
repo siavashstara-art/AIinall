@@ -58,7 +58,7 @@ export function registerCreativeCouncilRoutes(
     '/api/v1/creative-council/projects',
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
-      const projects = council.listProjects(req.auth!.userId);
+      const projects = await council.listProjects(req.auth!.userId);
       return reply.send({ count: projects.length, projects });
     },
   );
@@ -69,7 +69,7 @@ export function registerCreativeCouncilRoutes(
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const project = council.getProject(req.auth!.userId, id);
+      const project = await council.getProject(req.auth!.userId, id);
       return reply.send({ project });
     },
   );

@@ -10,6 +10,22 @@ import {
   type IranianVerificationStatus,
   type OpenModelAccessCategory,
 } from './contracts.js';
+import type { AuditLogService } from '../audit-logs/service.js';
+import type { DataStore } from '../database/types.js';
+import type { ProviderRegistry } from '../providers/contracts.js';
+import {
+  buildNetworkProfiles,
+  filterNetworkProfiles,
+  NetworkRequestRepository,
+  SOLIDARITY_MANIFESTO,
+  summarizeNetworkProfiles,
+  type CreateNetworkRequestInput,
+  type IranianNetworkProfile,
+  type NetworkCollaborationRequest,
+  type NetworkFilterQuery,
+  type NetworkModerationStatus,
+  type SolidarityManifesto,
+} from './network.js';
 
 export interface ProviderFilterQuery {
   search?: string;
@@ -50,6 +66,63 @@ export class IranianAiHubService {
   private readonly providers: IranianProviderEntry[] = [...IRANIAN_AI_PROVIDERS];
   private readonly models: IranianModelEntry[] = [...IRANIAN_AI_MODELS];
   private readonly openModels: FreeOpenModelEntry[] = [...FREE_OPEN_AI_MODELS];
+  private readonly registry?: ProviderRegistry | null;
+  private readonly networkRequests: NetworkRequestRepository;
+
+  constructor(deps?: {
+    store?: DataStore | null;
+    providerRegistry?: ProviderRegistry | null;
+    audit?: AuditLogService | null;
+  }) {
+    this.registry = deps?.providerRegistry ?? null;
+    this.networkRequests = new NetworkRequestRepository(deps?.store ?? null, deps?.audit ?? null);
+  }
+
+  public getManifesto(): SolidarityManifesto {
+    return SOLIDARITY_MANIFESTO;
+  }
+
+  public listNetworkProfiles(filters?: NetworkFilterQuery): {
+    profiles: IranianNetworkProfile[];
+    summary: ReturnType<typeof summarizeNetworkProfiles>;
+  } {
+    const all = buildNetworkProfiles(this.registry);
+    const filtered = filterNetworkProfiles(all, filters);
+    return {
+      profiles: filtered,
+      summary: summarizeNetworkProfiles(all),
+    };
+  }
+
+  public getNetworkProfile(idOrSlug: string): IranianNetworkProfile | null {
+    const all = buildNetworkProfiles(this.registry);
+    return all.find((p) => p.id === idOrSlug || p.slug === idOrSlug) ?? null;
+  }
+
+  public createNetworkRequest(
+    userId: string,
+    input: CreateNetworkRequestInput,
+    correlationId: string,
+  ): Promise<NetworkCollaborationRequest> {
+    return this.networkRequests.createRequest(userId, input, correlationId);
+  }
+
+  public listMyNetworkRequests(userId: string): Promise<NetworkCollaborationRequest[]> {
+    return this.networkRequests.listMine(userId);
+  }
+
+  public listAdminNetworkRequests(status?: NetworkModerationStatus): Promise<NetworkCollaborationRequest[]> {
+    return this.networkRequests.listForAdmin(status);
+  }
+
+  public reviewNetworkRequest(
+    requestId: string,
+    adminUserId: string,
+    patch: { moderationStatus: NetworkModerationStatus; adminReviewNote?: string | null },
+    correlationId: string,
+  ): Promise<NetworkCollaborationRequest> {
+    return this.networkRequests.reviewRequest(requestId, adminUserId, patch, correlationId);
+  }
 
   public listProviders(filters?: ProviderFilterQuery): IranianProviderEntry[] {
     let result = this.providers;

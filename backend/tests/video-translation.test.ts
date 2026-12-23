@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBackendApp } from '../src/app.js';
 import { loadConfig } from '../src/modules/configuration/env.js';
+import type { ProviderAdapter } from '../src/modules/providers/contracts.js';
 
 function createTestConfig() {
   return loadConfig({
@@ -14,6 +15,50 @@ function createTestConfig() {
     NABEGHE_ENABLED: 'false',
     TELEGRAM_ENABLED: 'false',
   });
+}
+
+function createFakeTranslationAdapter(): ProviderAdapter {
+  return {
+    providerCode: 'test-translator',
+    displayName: 'Test Translator Adapter',
+    enabled: true,
+    ready: true,
+    defaultModel: 'test-translate-model',
+    supportsVision: false,
+    supportsStreaming: false,
+    supportedModelMap: { 'test-translate-model': 'test-translate-model' },
+    listSupportedModels: () => ['test-translate-model'],
+    supportsModel: (m) => m === 'test-translate-model',
+    async chatComplete() {
+      return {
+        providerRequestId: 'req_test_translate_1',
+        providerRequestIdReported: 'req_test_translate_1',
+        upstreamModelId: 'test-translate-model',
+        outputText: 'Artificial intelligence is the future of technology.',
+        finishReason: 'stop',
+        usage: {
+          inputTokens: 12,
+          outputTokens: 9,
+          totalTokens: 21,
+          meteringStatus: 'EXACT',
+        },
+        ttftMs: 5,
+        totalLatencyMs: 12,
+      };
+    },
+    async *chatStream() {
+      yield { eventType: 'completed', finishReason: 'stop', providerRequestId: 'req_test_translate_1' };
+    },
+    async healthCheck() {
+      return {
+        providerCode: 'test-translator',
+        status: 'HEALTHY',
+        checkedAt: new Date().toISOString(),
+        latencyMs: 12,
+        message: 'Healthy test adapter',
+      };
+    },
+  };
 }
 
 async function registerUser(app: any, email: string, displayName: string, locale: 'fa' | 'en' = 'fa') {
@@ -36,9 +81,9 @@ async function setTier(store: any, userId: string, tierCode: 'FREE' | 'PLUS' | '
   });
 }
 
-test('Script 24: Bilingual AI Video Translation & Subtitle Studio: overview, Plus 120min quota, Pro 300min quota, SRT/VTT generation, subtitle editing', async () => {
+test('Script 24: Bilingual AI Video Translation & Subtitle Studio: offline honesty, provider execution, quotas, SRT/VTT editing', async () => {
   const container = await buildBackendApp({ config: createTestConfig() });
-  const { app, store } = container;
+  const { app, store, services } = container;
 
   try {
     const free = await registerUser(app, 'vid-free@example.com', 'Video Free');
@@ -57,6 +102,7 @@ test('Script 24: Bilingual AI Video Translation & Subtitle Studio: overview, Plu
     const ov = JSON.parse(ovRes.body);
     assert.equal(ov.quotas.plusMonthlyMinutes, 120);
     assert.equal(ov.quotas.proMonthlyMinutes, 300);
+    assert.equal(ov.mediaEngineConnected, false);
 
     // 2. Free User Quota Rejection
     const freeJob = await app.inject({
@@ -67,29 +113,71 @@ test('Script 24: Bilingual AI Video Translation & Subtitle Studio: overview, Plu
     });
     assert.equal(freeJob.statusCode, 403);
 
-    // 3. Plus User Job Creation (Consumes 15 minutes of 120 min quota)
-    const plusJob = await app.inject({
+    // 3. Offline honesty: when no provider is configured, job is QUEUED (not COMPLETED) and quota is NOT deducted
+    const offlineJob = await app.inject({
       method: 'POST',
       url: '/api/v1/video-translation/jobs',
       headers: { authorization: `Bearer ${plus.token}` },
-      payload: { mediaTitle: 'Tech Lecture', mediaDurationMinutes: 15, direction: 'FA_TO_EN', sourceTextSample: 'هوش مصنوعی آینده فناوری است.' },
+      payload: {
+        mediaTitle: 'Offline Lecture',
+        mediaDurationMinutes: 15,
+        direction: 'FA_TO_EN',
+        sourceTextSample: 'هوش مصنوعی آینده فناوری است.',
+      },
     });
-    assert.equal(plusJob.statusCode, 201);
-    const jBody = JSON.parse(plusJob.body);
+    assert.equal(offlineJob.statusCode, 201);
+    const offBody = JSON.parse(offlineJob.body);
+    assert.equal(offBody.job.status, 'QUEUED');
+    assert.equal(offBody.job.providerStatus, 'SIMULATED_OFFLINE');
+    assert.equal(offBody.job.translatedTranscript, '');
+
+    const ovOffline = JSON.parse(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/video-translation/overview',
+          headers: { authorization: `Bearer ${plus.token}` },
+        })
+      ).body,
+    );
+    assert.equal(ovOffline.quotas.usedMinutes, 0);
+
+    // 4. Register test adapter -> real adapter execution completes job, generates SRT/VTT, tracks usage, deducts quota
+    services.providers.register(createFakeTranslationAdapter());
+
+    const liveJob = await app.inject({
+      method: 'POST',
+      url: '/api/v1/video-translation/jobs',
+      headers: { authorization: `Bearer ${plus.token}` },
+      payload: {
+        mediaTitle: 'Tech Lecture',
+        mediaDurationMinutes: 15,
+        direction: 'FA_TO_EN',
+        sourceTextSample: 'هوش مصنوعی آینده فناوری است.',
+      },
+    });
+    assert.equal(liveJob.statusCode, 201);
+    const jBody = JSON.parse(liveJob.body);
     const jobId = jBody.job.id;
     assert.equal(jBody.job.status, 'COMPLETED');
+    assert.equal(jBody.job.providerStatus, 'LIVE');
+    assert.equal(jBody.job.usage.totalTokens, 21);
     assert.ok(jBody.job.srtContent.includes('Artificial intelligence is the future'));
+    assert.ok(jBody.job.vttContent.startsWith('WEBVTT'));
 
-    // Check remaining quota for plus
-    const ovPlus = JSON.parse((await app.inject({
-      method: 'GET',
-      url: '/api/v1/video-translation/overview',
-      headers: { authorization: `Bearer ${plus.token}` },
-    })).body);
+    const ovPlus = JSON.parse(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/video-translation/overview',
+          headers: { authorization: `Bearer ${plus.token}` },
+        })
+      ).body,
+    );
     assert.equal(ovPlus.quotas.usedMinutes, 15);
     assert.equal(ovPlus.quotas.remainingMinutes, 105);
 
-    // 4. Subtitle Editing
+    // 5. Subtitle Editing persists to DataStore
     const editRes = await app.inject({
       method: 'PATCH',
       url: `/api/v1/video-translation/jobs/${jobId}/subtitles`,
@@ -110,7 +198,7 @@ test('Script 24: Bilingual AI Video Translation & Subtitle Studio: overview, Plu
     const editedBody = JSON.parse(editRes.body);
     assert.ok(editedBody.job.srtContent.includes('(Edited)'));
 
-    // 5. Pro User Quota (300 mins)
+    // 6. Pro user without sample stays QUEUED (no fake media transcription)
     const proJob = await app.inject({
       method: 'POST',
       url: '/api/v1/video-translation/jobs',
@@ -118,14 +206,9 @@ test('Script 24: Bilingual AI Video Translation & Subtitle Studio: overview, Plu
       payload: { mediaTitle: 'Pro Cinematic Masterclass', mediaDurationMinutes: 60, direction: 'EN_TO_FA' },
     });
     assert.equal(proJob.statusCode, 201);
-    const ovPro = JSON.parse((await app.inject({
-      method: 'GET',
-      url: '/api/v1/video-translation/overview',
-      headers: { authorization: `Bearer ${pro.token}` },
-    })).body);
-    assert.equal(ovPro.quotas.maxQuotaMinutes, 300);
-    assert.equal(ovPro.quotas.usedMinutes, 60);
-    assert.equal(ovPro.quotas.remainingMinutes, 240);
+    const proBody = JSON.parse(proJob.body);
+    assert.equal(proBody.job.status, 'QUEUED');
+    assert.equal(proBody.job.mediaEngineConnected, false);
   } finally {
     await app.close();
   }

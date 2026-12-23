@@ -58,7 +58,7 @@ export function registerAiMarketplaceRoutes(
     '/api/v1/ai-marketplace/providers/submissions',
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
-      const subs = marketplace.listSubmissions(req.auth!.userId);
+      const subs = await marketplace.listSubmissions(req.auth!.userId);
       return reply.send({ count: subs.length, submissions: subs });
     },
   );

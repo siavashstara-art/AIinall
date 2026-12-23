@@ -59,7 +59,7 @@ export function registerMusicStudioRoutes(
     '/api/v1/music-studio/jobs',
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
-      const jobs = musicStudio.listJobs(req.auth!.userId);
+      const jobs = await musicStudio.listJobs(req.auth!.userId);
       return reply.send({ count: jobs.length, jobs });
     },
   );
@@ -70,7 +70,7 @@ export function registerMusicStudioRoutes(
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const job = musicStudio.getJob(req.auth!.userId, id);
+      const job = await musicStudio.getJob(req.auth!.userId, id);
       return reply.send({ job });
     },
   );
@@ -97,7 +97,7 @@ export function registerMusicStudioRoutes(
     '/api/v1/music-studio/separation',
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
-      const separations = musicStudio.listSeparations(req.auth!.userId);
+      const separations = await musicStudio.listSeparations(req.auth!.userId);
       return reply.send({ count: separations.length, separations });
     },
   );

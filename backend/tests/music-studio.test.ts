@@ -67,8 +67,10 @@ test('Script 22: Pro Music Creation Studio: overview, provider registry, plus vo
     });
     assert.equal(plusSep.statusCode, 201);
     const sepBody = JSON.parse(plusSep.body);
-    assert.equal(sepBody.separation.status, 'COMPLETED');
-    assert.ok(sepBody.separation.extractedStemUrl.includes('cdn.tavanacity.ir'));
+    assert.equal(sepBody.separation.status, 'QUEUED');
+    assert.equal(sepBody.separation.providerAvailable, false);
+    assert.equal(sepBody.separation.extractedStemUrl, null);
+    assert.ok(sepBody.separation.errorReason);
 
     // 3. Pro Tier Music Generation Job Rejection for Plus/Free
     const plusJob = await app.inject({
@@ -79,7 +81,7 @@ test('Script 22: Pro Music Creation Studio: overview, provider registry, plus vo
     });
     assert.equal(plusJob.statusCode, 403); // Pro only
 
-    // 4. Pro Tier Music Generation Job Success
+    // 4. Pro Tier Music Generation Job Queued Honestly (No Fabricated Audio URL)
     const proJob = await app.inject({
       method: 'POST',
       url: '/api/v1/music-studio/jobs',
@@ -94,9 +96,11 @@ test('Script 22: Pro Music Creation Studio: overview, provider registry, plus vo
     });
     assert.equal(proJob.statusCode, 201);
     const jBody = JSON.parse(proJob.body);
-    assert.equal(jBody.job.status, 'COMPLETED');
+    assert.equal(jBody.job.status, 'QUEUED');
+    assert.equal(jBody.job.providerAvailable, false);
+    assert.equal(jBody.job.audioUrl, null);
     assert.equal(jBody.job.licensingSummary.userLyricsOwnership, true);
-    assert.equal(jBody.job.licensingSummary.commercialExportAllowed, true);
+    assert.equal(jBody.job.licensingSummary.commercialExportAllowed, false);
   } finally {
     await app.close();
   }

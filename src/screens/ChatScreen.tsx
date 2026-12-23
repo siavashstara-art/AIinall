@@ -196,9 +196,9 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                   <LiveCostReceipt
                     locale={locale}
                     modelCode={turn.modelCode}
-                    providerCode={turn.providerCode}
+                    providerCode={turn.providerCode ?? undefined}
                     latencyMs={turn.latencyMs}
-                    costMinor={turn.estimatedCostMinor}
+                    costMinor={turn.estimatedCostMinor ?? undefined}
                     correlationId={turn.correlationId}
                   />
                 )}

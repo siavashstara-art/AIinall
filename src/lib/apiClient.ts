@@ -1039,6 +1039,79 @@ class TavanaApiClient {
     return this.request('/api/v1/iranian-ai-hub/compare', { authenticated: false });
   }
 
+  // --- Iranian AI Network & Solidarity Manifesto ---
+  public getIranianAiManifesto(): Promise<{ manifesto: Record<string, any> }> {
+    return this.request('/api/v1/iranian-ai-hub/manifesto', { authenticated: false });
+  }
+
+  public listIranianAiNetwork(params?: {
+    search?: string;
+    actorType?: string;
+    country?: 'IRAN' | 'GLOBAL';
+    serviceType?: string;
+    connectionStatus?: string;
+  }): Promise<{
+    count: number;
+    profiles: Array<Record<string, any>>;
+    summary: Record<string, number>;
+  }> {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.actorType && params.actorType !== 'ALL') q.set('actorType', params.actorType);
+    if (params?.country && params.country !== ('ALL' as any)) q.set('country', params.country);
+    if (params?.serviceType && params.serviceType !== 'ALL') q.set('serviceType', params.serviceType);
+    if (params?.connectionStatus && params.connectionStatus !== 'ALL') {
+      q.set('connectionStatus', params.connectionStatus);
+    }
+    const qs = q.toString();
+    return this.request(`/api/v1/iranian-ai-hub/network${qs ? `?${qs}` : ''}`, { authenticated: false });
+  }
+
+  public submitIranianNetworkRequest(body: {
+    requestType: string;
+    organizationName: string;
+    contactName: string;
+    contactEmailOrHandle: string;
+    officialWebsite: string;
+    apiDocsUrl?: string | null;
+    actorType: string;
+    country: 'IRAN' | 'GLOBAL';
+    summary: string;
+    evidenceUrls?: string[];
+    requestedProfileId?: string | null;
+  }): Promise<{ request: Record<string, any> }> {
+    return this.request('/api/v1/iranian-ai-hub/network/requests', {
+      method: 'POST',
+      body,
+    });
+  }
+
+  public listMyIranianNetworkRequests(): Promise<{
+    count: number;
+    requests: Array<Record<string, any>>;
+  }> {
+    return this.request('/api/v1/iranian-ai-hub/network/requests/mine');
+  }
+
+  public listAdminIranianNetworkRequests(status?: string): Promise<{
+    count: number;
+    requests: Array<Record<string, any>>;
+  }> {
+    const qs = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : '';
+    return this.request(`/api/v1/iranian-ai-hub/network/admin/requests${qs}`);
+  }
+
+  public reviewIranianNetworkRequest(
+    id: string,
+    body: { moderationStatus: string; adminReviewNote?: string | null },
+  ): Promise<{ request: Record<string, any> }> {
+    return this.request(`/api/v1/iranian-ai-hub/network/admin/requests/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+    });
+  }
+
+
   public getIranianMediaEditCatalog(operation?: string): Promise<{
     freeOpenEngines: Array<Record<string, any>>;
     iranianMediaProviders: Array<Record<string, any>>;
@@ -1948,6 +2021,136 @@ class TavanaApiClient {
     return this.request(`/api/v1/video-translation/jobs/${encodeURIComponent(id)}/subtitles`, {
       method: 'PATCH',
       body: { segments },
+    });
+  }
+
+  // ==========================================
+  // SCRIPT 25: GPU BROKERAGE & AI BATTLE ARENA
+  // ==========================================
+
+  public getGpuCatalog(): Promise<{ count: number; products: Array<Record<string, any>> }> {
+    return this.request('/api/v1/iranian-ai-hub/gpu/catalog', { authenticated: false });
+  }
+
+  public submitGpuConsultationRequest(body: {
+    clientName: string;
+    organization: string;
+    emailOrPhone: string;
+    targetWorkload: string;
+    preferredGpuId: string;
+    quantity: number;
+    durationMonths: number;
+    additionalNotes: string;
+  }): Promise<{ request: Record<string, any> }> {
+    return this.request('/api/v1/iranian-ai-hub/gpu/requests', { method: 'POST', body });
+  }
+
+  public listMyGpuRequests(): Promise<{ count: number; requests: Array<Record<string, any>> }> {
+    return this.request('/api/v1/iranian-ai-hub/gpu/requests/mine');
+  }
+
+  public getAiBattleCompetitors(): Promise<{ count: number; competitors: Array<Record<string, any>> }> {
+    return this.request('/api/v1/iranian-ai-hub/battle/competitors', { authenticated: false });
+  }
+
+  public getAiBattleHistory(): Promise<{ count: number; history: Array<Record<string, any>> }> {
+    return this.request('/api/v1/iranian-ai-hub/battle/history', { authenticated: false });
+  }
+
+  public runAiBattle(prompt: string): Promise<{ battle: Record<string, any> }> {
+    return this.request('/api/v1/iranian-ai-hub/battle/run', { method: 'POST', body: { prompt } });
+  }
+
+  // ==========================================
+  // SCRIPT 26: CONVERSATIONAL AGENT BUILDER & SPONSORED ADS
+  // ==========================================
+
+  public chatWithAgentBuilder(body: {
+    message: string;
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  }): Promise<{ reply: string; suggestedAgentDraft?: Record<string, any> }> {
+    return this.request('/api/v1/iranian-ai-hub/builder/chat', { method: 'POST', body });
+  }
+
+  public createCustomAiAgent(body: {
+    nameFa: string;
+    nameEn: string;
+    category: string;
+    descriptionFa: string;
+    descriptionEn: string;
+    systemPrompt: string;
+    providerBackend: string;
+    temperature: number;
+    starterPrompts?: string[];
+    skills?: string[];
+    isPublic?: boolean;
+  }): Promise<{ agent: Record<string, any> }> {
+    return this.request('/api/v1/iranian-ai-hub/builder/agents', { method: 'POST', body });
+  }
+
+  public listCustomAiAgents(): Promise<{ count: number; agents: Array<Record<string, any>> }> {
+    return this.request('/api/v1/iranian-ai-hub/builder/agents', { authenticated: false });
+  }
+
+  public testRunCustomAiAgent(agentId: string, prompt: string): Promise<{ testResult: Record<string, any> }> {
+    return this.request(`/api/v1/iranian-ai-hub/builder/agents/${encodeURIComponent(agentId)}/test`, {
+      method: 'POST',
+      body: { prompt },
+    });
+  }
+
+  public listSponsoredBanners(): Promise<{ count: number; banners: Array<Record<string, any>> }> {
+    return this.request('/api/v1/iranian-ai-hub/ads/banners', { authenticated: false });
+  }
+
+  public trackSponsoredBannerClick(bannerId: string): Promise<{ success: boolean }> {
+    return this.request(`/api/v1/iranian-ai-hub/ads/banners/${encodeURIComponent(bannerId)}/click`, {
+      method: 'POST',
+    });
+  }
+
+  public submitAdCampaignRequest(body: {
+    companyName: string;
+    contactPerson: string;
+    contactEmailOrPhone: string;
+    websiteUrl: string;
+    requestedTier: string;
+    category: string;
+    proposedHeadline: string;
+    proposedDescription: string;
+    targetUrl: string;
+    budgetMonths: number;
+  }): Promise<{ request: Record<string, any> }> {
+    return this.request('/api/v1/iranian-ai-hub/ads/requests', { method: 'POST', body });
+  }
+
+  public listMyAdCampaigns(): Promise<{ count: number; requests: Array<Record<string, any>> }> {
+    return this.request('/api/v1/iranian-ai-hub/ads/requests/mine');
+  }
+
+  // ==========================================
+  // SCRIPT 27: GOLDEN AI SCRIPTS & POWER WORKFLOWS
+  // ==========================================
+
+  public listGoldenAiScripts(category?: string): Promise<{ count: number; scripts: Array<Record<string, any>> }> {
+    const qs = category && category !== 'ALL' ? `?category=${encodeURIComponent(category)}` : '';
+    return this.request(`/api/v1/iranian-ai-hub/golden-scripts${qs}`, { authenticated: false });
+  }
+
+  public trackGoldenScriptUsage(id: string): Promise<{ success: boolean }> {
+    return this.request(`/api/v1/iranian-ai-hub/golden-scripts/${encodeURIComponent(id)}/use`, {
+      method: 'POST',
+    });
+  }
+
+  public resolveGoldenScript(
+    id: string,
+    inputs: Record<string, string>,
+    locale: 'fa' | 'en' = 'fa'
+  ): Promise<{ resolvedPrompt: string; script: Record<string, any> }> {
+    return this.request(`/api/v1/iranian-ai-hub/golden-scripts/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+      body: { inputs, locale },
     });
   }
 }

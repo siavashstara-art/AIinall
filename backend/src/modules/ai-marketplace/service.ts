@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { AuditLogService } from '../audit-logs/service.js';
 import { AppError } from '../configuration/errors.js';
+import { loadUserCollection, saveUserCollection } from '../database/persistent-collection.js';
 import type { DataStore, SubscriptionTierCode } from '../database/types.js';
 import type { ProviderRegistry } from '../providers/contracts.js';
 
@@ -69,7 +70,7 @@ export const AI_MARKETPLACE_REGISTRY: readonly AiMarketplaceProviderSpec[] = [
     hostingLocation: 'Tehran Data Center (Verified)',
     integrationStatus: 'UNDER_REVIEW',
     lastVerificationDate: '2026-12-21',
-    testResultsSummary: 'Undergoing benchmark testing for Persian poetry and syntax comprehension.',
+    testResultsSummary: 'Catalog entry only; runtime adapter not yet connected.',
   },
   {
     id: 'prov-kokabtak',
@@ -81,19 +82,19 @@ export const AI_MARKETPLACE_REGISTRY: readonly AiMarketplaceProviderSpec[] = [
     apiDocumentationUrl: 'https://kokabtak.ir/api/docs',
     architectureFamily: 'Neural TTS & STT Conformer',
     supportedCapabilities: ['speech_to_text', 'text_to_speech', 'persian_voice_synthesis'],
-    persianQualityRating: 'EXCELLENT',
+    persianQualityRating: 'UNTESTED',
     supportedLanguages: ['fa'],
     endpointUrl: 'https://api.kokabtak.ir/v1/audio',
     authenticationType: 'API Key Header',
     rateLimitSummary: '100 requests/min',
-    freeQuotaStatus: '1,000 free minutes per month',
+    freeQuotaStatus: '1,000 free minutes per month (vendor stated)',
     pricingSummary: 'Affordable IRR billing with Toman volume discounts',
     commercialLicense: 'Commercial broadcasting rights included',
     dataRetentionPolicy: 'Audio retained 7 days for quality optimization unless opted out',
     hostingLocation: 'Isfahan Cloud Node',
-    integrationStatus: 'CONNECTED',
-    lastVerificationDate: '2026-12-21',
-    testResultsSummary: 'Passed high-accuracy Persian accent and dialect recognition tests.',
+    integrationStatus: 'INTEGRATION_IN_PROGRESS',
+    lastVerificationDate: '2026-12-22',
+    testResultsSummary: 'Pending live adapter & credentials in backend.',
   },
   {
     id: 'prov-gemini-flash',
@@ -115,9 +116,9 @@ export const AI_MARKETPLACE_REGISTRY: readonly AiMarketplaceProviderSpec[] = [
     commercialLicense: 'Google AI terms of service',
     dataRetentionPolicy: 'Standard Google API privacy safeguards',
     hostingLocation: 'Global Edge Cloud',
-    integrationStatus: 'CONNECTED',
-    lastVerificationDate: '2026-12-21',
-    testResultsSummary: 'Fully integrated and verified in AIinALL AI Gateway.',
+    integrationStatus: 'INTEGRATION_IN_PROGRESS',
+    lastVerificationDate: '2026-12-22',
+    testResultsSummary: 'Adapter implemented; status reflects live GEMINI_API_KEY configuration at runtime.',
   },
   {
     id: 'prov-openrouter',
@@ -139,9 +140,9 @@ export const AI_MARKETPLACE_REGISTRY: readonly AiMarketplaceProviderSpec[] = [
     commercialLicense: 'Provider dependent',
     dataRetentionPolicy: 'Zero-data-retention options supported',
     hostingLocation: 'Distributed Cloud',
-    integrationStatus: 'CONNECTED',
-    lastVerificationDate: '2026-12-21',
-    testResultsSummary: 'Tested and verified through openrouter-integration.test.ts.',
+    integrationStatus: 'INTEGRATION_IN_PROGRESS',
+    lastVerificationDate: '2026-12-22',
+    testResultsSummary: 'Adapter implemented; status reflects live OPENROUTER_API_KEY configuration at runtime.',
   },
 ] as const;
 
@@ -157,31 +158,78 @@ export interface DeveloperSubmissionRecord {
   submittedAt: string;
 }
 
-export class AiMarketplaceService {
-  private readonly submissions = new Map<string, DeveloperSubmissionRecord>();
+const SUBMISSIONS_NS = 'ai_marketplace_submissions';
 
+export class AiMarketplaceService {
   constructor(
     private readonly store: DataStore,
     private readonly providers: ProviderRegistry,
     private readonly audit: AuditLogService,
   ) {}
 
+  private async readSubmissions(userId: string): Promise<DeveloperSubmissionRecord[]> {
+    return loadUserCollection<DeveloperSubmissionRecord[]>(this.store, SUBMISSIONS_NS, userId, []);
+  }
+
+  private async writeSubmissions(userId: string, items: DeveloperSubmissionRecord[]): Promise<void> {
+    await saveUserCollection(
+      this.store,
+      SUBMISSIONS_NS,
+      userId,
+      items,
+      'AI Marketplace user-isolated developer model submissions',
+    );
+  }
+
+  private resolveRuntimeProviders(): AiMarketplaceProviderSpec[] {
+    const statuses = this.providers.getConfigStatuses();
+    const readyCodes = new Set(statuses.filter((s) => s.ready).map((s) => s.providerCode));
+
+    return AI_MARKETPLACE_REGISTRY.map((entry) => {
+      if (entry.id === 'prov-gemini-flash') {
+        return {
+          ...entry,
+          integrationStatus: readyCodes.has('google-gemini') ? 'CONNECTED' : 'TEMPORARILY_UNAVAILABLE',
+          testResultsSummary: readyCodes.has('google-gemini')
+            ? 'Configured server-side via GEMINI_API_KEY (runtime adapter ready).'
+            : 'GEMINI_API_KEY is not configured or disabled in current runtime.',
+        };
+      }
+      if (entry.id === 'prov-openrouter') {
+        return {
+          ...entry,
+          integrationStatus: readyCodes.has('openrouter') ? 'CONNECTED' : 'TEMPORARILY_UNAVAILABLE',
+          testResultsSummary: readyCodes.has('openrouter')
+            ? 'Configured server-side via OPENROUTER_API_KEY (runtime adapter ready).'
+            : 'OPENROUTER_API_KEY is not configured or disabled in current runtime.',
+        };
+      }
+      return entry;
+    });
+  }
+
   public async getOverview(userId?: string | null) {
-    const readyProviders = this.providers.getConfigStatuses().filter((p) => p.ready);
+    const readyAdapters = this.providers.listReadyAdapters();
+    const runtimeProviders = this.resolveRuntimeProviders();
+    const liveConnectedCount = runtimeProviders.filter((p) => p.integrationStatus === 'CONNECTED').length;
+    const userSubmissionsCount = userId ? (await this.readSubmissions(userId)).length : 0;
 
     return {
       titleFa: 'بازار و روتر هوشمند اکوسیستم AIinALL (ملی و بین‌المللی)',
       titleEn: 'AIinALL Domestic & Global AI Ecosystem Marketplace',
-      activeProvidersCount: AI_MARKETPLACE_REGISTRY.length,
-      aiGatewayStatus: readyProviders.length > 0 ? 'LIVE' : 'OFFLINE_READY',
-      providers: AI_MARKETPLACE_REGISTRY,
+      activeProvidersCount: runtimeProviders.length,
+      liveConnectedCount,
+      connectedProviderCodes: readyAdapters.map((a) => a.providerCode),
+      aiGatewayStatus: readyAdapters.length > 0 ? 'LIVE' : 'OFFLINE_READY',
+      persistenceDriver: this.store.driverName,
+      providers: runtimeProviders,
       classifications: [
         { code: 'ORIGINAL_DOMESTIC', labelFa: 'مدل‌های بومی اصلی ایران', labelEn: 'Original Domestic Iranian Models' },
         { code: 'DOMESTIC_SERVICE_GATEWAY', labelFa: 'دروازه‌های خدمات داخلی', labelEn: 'Domestic Service Gateways' },
         { code: 'INTERNATIONAL_COMMERCIAL', labelFa: 'ارائه‌دهندگان تجاری بین‌المللی', labelEn: 'International Commercial Providers' },
         { code: 'OPEN_SOURCE', labelFa: 'مدل‌های متن‌باز', labelEn: 'Open-Source Models' },
       ],
-      userSubmissionsCount: userId ? this.listSubmissions(userId).length : 0,
+      userSubmissionsCount,
     };
   }
 
@@ -209,7 +257,9 @@ export class AiMarketplaceService {
       submittedAt: nowIso,
     };
 
-    this.submissions.set(record.id, record);
+    const existing = await this.readSubmissions(userId);
+    existing.unshift(record);
+    await this.writeSubmissions(userId, existing);
 
     await this.audit.record({
       actorUserId: userId,
@@ -218,18 +268,24 @@ export class AiMarketplaceService {
       resourceId: record.id,
       correlationId,
       outcome: 'SUCCESS',
-      metadata: { providerName: record.providerName, modelName: record.modelName },
+      metadata: {
+        providerName: record.providerName,
+        modelName: record.modelName,
+        persistenceDriver: this.store.driverName,
+      },
     });
 
     return record;
   }
 
-  public listSubmissions(userId: string): DeveloperSubmissionRecord[] {
-    return [...this.submissions.values()].filter((s) => s.userId === userId);
+  public async listSubmissions(userId: string): Promise<DeveloperSubmissionRecord[]> {
+    const items = await this.readSubmissions(userId);
+    return items.filter((s) => s.userId === userId);
   }
 
   public routeTask(input: { capability: string; preferredOrigin?: 'DOMESTIC' | 'GLOBAL' | 'ANY' }) {
-    const eligible = AI_MARKETPLACE_REGISTRY.filter((p) => {
+    const runtimeProviders = this.resolveRuntimeProviders();
+    const eligible = runtimeProviders.filter((p) => {
       if (input.capability && !p.supportedCapabilities.includes(input.capability)) {
         return false;
       }
@@ -239,13 +295,15 @@ export class AiMarketplaceService {
       return true;
     });
 
-    const selected = eligible[0] ?? AI_MARKETPLACE_REGISTRY[0]!;
+    const selected = eligible[0] ?? runtimeProviders[0]!;
     return {
       capability: input.capability,
       selectedProvider: selected.providerName,
       modelName: selected.modelName,
       origin: selected.originCountry,
       classification: selected.classification,
+      integrationStatus: selected.integrationStatus,
+      isRuntimeConnected: selected.integrationStatus === 'CONNECTED',
       freeQuotaStatus: selected.freeQuotaStatus,
       isDomestic: selected.originCountry === 'Iran',
     };

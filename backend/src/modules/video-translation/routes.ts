@@ -65,7 +65,7 @@ export function registerVideoTranslationRoutes(
     '/api/v1/video-translation/jobs',
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
-      const jobs = videoTranslation.listJobs(req.auth!.userId);
+      const jobs = await videoTranslation.listJobs(req.auth!.userId);
       return reply.send({ count: jobs.length, jobs });
     },
   );
@@ -76,7 +76,7 @@ export function registerVideoTranslationRoutes(
     { preHandler: [authService.authenticate] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const job = videoTranslation.getJob(req.auth!.userId, id);
+      const job = await videoTranslation.getJob(req.auth!.userId, id);
       return reply.send({ job });
     },
   );
@@ -91,7 +91,7 @@ export function registerVideoTranslationRoutes(
       if (!parsed.success) {
         throw new AppError(400, 'VALIDATION_ERROR', 'Invalid subtitle segments payload.');
       }
-      const job = videoTranslation.updateJobSubtitles(
+      const job = await videoTranslation.updateJobSubtitles(
         req.auth!.userId,
         id,
         parsed.data.segments,

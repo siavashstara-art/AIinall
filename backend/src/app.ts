@@ -48,6 +48,15 @@ import {
 import { registerIranianAiHubRoutes } from './modules/iranian-ai-hub/routes.js';
 import { IranianMediaConnectorService } from './modules/iranian-ai-hub/media-connectors.js';
 import { IranianAiHubService } from './modules/iranian-ai-hub/service.js';
+import { AiBattleArenaService } from './modules/iranian-ai-hub/battle-arena.js';
+import { registerAiBattleArenaRoutes } from './modules/iranian-ai-hub/battle-routes.js';
+import { GpuBrokerageService } from './modules/iranian-ai-hub/gpu-brokerage.js';
+import { registerGpuBrokerageRoutes } from './modules/iranian-ai-hub/gpu-brokerage-routes.js';
+import { ConversationalAgentBuilderService } from './modules/iranian-ai-hub/agent-builder.js';
+import { SponsoredAdsService } from './modules/iranian-ai-hub/sponsored-ads.js';
+import { registerBuilderAndAdsRoutes } from './modules/iranian-ai-hub/builder-and-ads-routes.js';
+import { GoldenAiScriptsService } from './modules/iranian-ai-hub/golden-scripts.js';
+import { registerGoldenScriptsRoutes } from './modules/iranian-ai-hub/golden-scripts-routes.js';
 import { registerTelegramRoutes } from './modules/telegram/routes.js';
 import { TelegramBotService } from './modules/telegram/service.js';
 import { registerStorageRoutes } from './modules/storage/routes.js';
@@ -404,7 +413,16 @@ export async function buildBackendApp(options?: {
     authService: auth,
     authzService: authz,
   });
-  const iranianAiHub = new IranianAiHubService();
+  const iranianAiHub = new IranianAiHubService({
+    store,
+    providerRegistry: providers,
+    audit,
+  });
+  const battleArena = new AiBattleArenaService(store, providers, audit);
+  const gpuBrokerage = new GpuBrokerageService(store, audit);
+  const agentBuilder = new ConversationalAgentBuilderService(store, providers, audit);
+  const sponsoredAds = new SponsoredAdsService(store, audit);
+  const goldenScripts = new GoldenAiScriptsService(store, providers, audit);
   const iranianMediaConnectors = new IranianMediaConnectorService(audit, {
     requireHttps: config.nodeEnv === 'production',
     defaultBaseUrl: process.env.IRANIAN_MEDIA_API_BASE_URL,
@@ -433,6 +451,10 @@ export async function buildBackendApp(options?: {
     authService: auth,
     authzService: authz,
   });
+  registerAiBattleArenaRoutes(app, battleArena);
+  registerGpuBrokerageRoutes(app, gpuBrokerage);
+  registerBuilderAndAdsRoutes(app, agentBuilder, sponsoredAds);
+  registerGoldenScriptsRoutes(app, goldenScripts);
   registerTelegramRoutes(app, telegram, auth, authz);
   registerStorageRoutes(app, storage, auth, authz);
   registerAdvisorRoutes(app, advisor, auth);

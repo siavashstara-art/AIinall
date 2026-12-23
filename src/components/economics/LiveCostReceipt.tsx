@@ -45,8 +45,15 @@ export const LiveCostReceipt: React.FC<LiveCostReceiptProps> = ({
     return null;
   }
 
-  // Calculate estimated savings compared to standard expensive flagship models
-  const costNum = costMinor ? Number(BigInt(costMinor)) / 100 : 0;
+  // Calculate estimated savings compared to standard proxy markup
+  let costNum = 0;
+  if (costMinor) {
+    try {
+      costNum = Number(BigInt(costMinor)) / 100;
+    } catch {
+      costNum = 0;
+    }
+  }
   const standardCost = costNum * 2.8;
   const savings = Math.max(0, Math.round(standardCost - costNum));
 
