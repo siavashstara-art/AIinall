@@ -58,10 +58,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22 LTS
+      - name: Setup Node.js 24.12.0 LTS
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.12.0"
 
       - name: Install Node dependencies
         run: |
@@ -86,6 +86,8 @@ jobs:
           npm run openrouter:test
           npm run advisor:test
           npm run consolidated:test
+          npm run security:test
+          npm run network:test
           npm run android:test
 
       - name: Build production web bundle (public VITE_ variables only)
@@ -113,7 +115,14 @@ jobs:
             echo "::error::Android sdkmanager not found at $SDKMANAGER"
             exit 1
           fi
-          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMANAGER" --licenses >/dev/null
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          LIC_RC=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$LIC_RC" -ne 0 ]; then
+            echo "::error::Android SDK license acceptance failed (exit=${LIC_RC})."
+            exit "$LIC_RC"
+          fi
           "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
@@ -209,10 +218,10 @@ jobs:
                 echo "- \`${secret_name}\`"
               done
               echo ""
-              echo "ساده‌ترین راه با گوشی: مخزن را در **GitHub Codespaces** یا **Termux** باز کنید و یک بار دستور زیر را اجرا کنید:"
-              echo "\`\`\`bash"
-              echo "bash scripts/android-release-setup.sh"
-              echo "\`\`\`"
+              echo "ساده‌ترین راه فقط با مرورگر گوشی (بدون Termux):"
+              echo "1. در **Actions** روی **AIinALL One-Tap Secrets & Signing Setup (Zero-Termux)** بزنید."
+              echo "2. یا در **GitHub Codespaces / Termux** یک‌بار دستور \`bash scripts/android-release-setup.sh\` را اجرا کنید."
+              echo ""
               echo "توجه: نسخه Debug برای تست است و هیچ‌گاه به عنوان نسخه انتشار امضاشده علامت‌گذاری نمی‌شود."
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::notice::Signing secrets not configured yet (${missing[*]}). Debug APK is available; signed release step skipped in auto mode."
@@ -250,11 +259,11 @@ jobs:
           echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
-      - name: Setup Node.js 22 LTS
+      - name: Setup Node.js 24.12.0 LTS
         if: steps.check_signing.outputs.can_sign == 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.12.0"
 
       - name: Install Node dependencies
         if: steps.check_signing.outputs.can_sign == 'true'
@@ -292,7 +301,14 @@ jobs:
             echo "::error::Android sdkmanager not found at $SDKMANAGER"
             exit 1
           fi
-          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMANAGER" --licenses >/dev/null
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          LIC_RC=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$LIC_RC" -ne 0 ]; then
+            echo "::error::Android SDK license acceptance failed (exit=${LIC_RC})."
+            exit "$LIC_RC"
+          fi
           "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
@@ -303,23 +319,36 @@ jobs:
         with:
           validate-wrappers: true
 
-      - name: Materialize temporary release keystore outside workspace
+      - name: Materialize & pre-verify temporary release keystore outside workspace
         if: steps.check_signing.outputs.can_sign == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           KEYSTORE_DIR="${RUNNER_TEMP}/aiinall-signing"
           mkdir -p "$KEYSTORE_DIR"
           chmod 700 "$KEYSTORE_DIR"
           KEYSTORE_FILE="${KEYSTORE_DIR}/release.keystore"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 could not be decoded. Re-run bootstrap-release-secrets.yml or android-release-setup.sh."
+            exit 1
+          fi
           chmod 600 "$KEYSTORE_FILE"
           if [ ! -s "$KEYSTORE_FILE" ]; then
             echo "::error::Decoded Android release keystore is empty."
             exit 1
           fi
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+          node scripts/validate-env.mjs --mode=android-release
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null 2>&1; then
+            echo "::error::Release keystore integrity check failed (wrong keystore format, alias, or password). No secret values were printed."
+            exit 1
+          fi
           echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+          echo "[OK] Temporary release keystore decoded and verified successfully."
 
       - name: Run release unit tests & build signed APK + AAB
         if: steps.check_signing.outputs.can_sign == 'true'
@@ -345,10 +374,9 @@ jobs:
           ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          chmod +x scripts/verify-signing.sh
           APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
           AAB_PATH="android/app/build/outputs/bundle/release/app-release.aab"
-          CERT_SHA256="$(./scripts/verify-signing.sh --apk "$APK_PATH" --aab "$AAB_PATH" --print-sha256)"
+          CERT_SHA256="$(bash scripts/verify-signing.sh --apk "$APK_PATH" --aab "$AAB_PATH" --print-sha256)"
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Package release artifacts, checksums, metadata & release notes
@@ -488,6 +516,10 @@ jobs:
           VERSION_CODE: ${{ needs.build-and-sign-release.outputs.version_code }}
         run: |
           set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "::error::GitHub Release tag '${TAG_NAME}' already exists. Increment version_code (e.g. $((VERSION_CODE + 1))) before publishing a new release."
+            exit 1
+          fi
           gh release create "$TAG_NAME" \
             release-download/app-release.apk \
             release-download/app-release.aab \

@@ -164,3 +164,29 @@ test('secret-inventory.json v2, secrets-audit.yml, and mobile bootstrap enforce 
   assert.ok(fs.existsSync(path.join(ROOT, 'docs/MOBILE_RELEASE_AUTOMATION_FA.md')));
 });
 
+test('bootstrap-release-secrets.yml and hardened android-release.yml enforce zero-leak mobile automation', () => {
+  const bootstrap = readRepoFile('.github/workflows/bootstrap-release-secrets.yml');
+  assert.match(bootstrap, /workflow_dispatch:/);
+  assert.match(bootstrap, /node-version:\s*"24\.12\.0"/);
+  assert.match(bootstrap, /BOOTSTRAP_ADMIN_TOKEN/);
+  assert.match(bootstrap, /keytool -genkeypair/);
+  assert.match(bootstrap, /ANDROID_KEYSTORE_BASE64/);
+  assert.match(bootstrap, /ANDROID_EXPECTED_CERT_SHA256/);
+  assert.match(bootstrap, /OPENROUTER_BYOK_ENCRYPTION_SECRET/);
+  assert.match(bootstrap, /shred -u -z -n 3/);
+  // Must never upload keystores or secrets as workflow artifacts
+  assert.doesNotMatch(bootstrap, /upload-artifact@/);
+
+  const releaseWorkflow = readRepoFile('.github/workflows/android-release.yml');
+  assert.match(releaseWorkflow, /node-version:\s*"24\.12\.0"/);
+  assert.match(releaseWorkflow, /npm run security:test/);
+  assert.match(releaseWorkflow, /npm run network:test/);
+  assert.match(releaseWorkflow, /validate-env\.mjs --mode=android-release/);
+  assert.match(releaseWorkflow, /keytool -list -keystore/);
+  assert.match(releaseWorkflow, /PIPESTATUS\[1\]/);
+  assert.match(releaseWorkflow, /bash scripts\/verify-signing\.sh/);
+  assert.match(releaseWorkflow, /gh release view "\$TAG_NAME"/);
+
+  const auditWorkflow = readRepoFile('.github/workflows/secrets-audit.yml');
+  assert.match(auditWorkflow, /SET_BOOTSTRAP_ADMIN_TOKEN/);
+});

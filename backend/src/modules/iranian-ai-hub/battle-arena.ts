@@ -130,10 +130,14 @@ export class AiBattleArenaService {
 
     // Pick 3 distinct random competitors
     const shuffled = [...AVAILABLE_COMPETITORS].sort(() => 0.5 - Math.random());
+    const [first, second, third] = shuffled;
+    if (!first || !second || !third) {
+      throw new AppError(500, 'INTERNAL_ERROR', 'At least 3 battle competitors must be configured.');
+    }
     const competitors: [BattleCompetitor, BattleCompetitor, BattleCompetitor] = [
-      shuffled[0],
-      shuffled[1],
-      shuffled[2],
+      first,
+      second,
+      third,
     ];
 
     // Generate responses (simulating honest operational performance or fallback simulation when offline)
@@ -167,8 +171,12 @@ export class AiBattleArenaService {
 
     // 3 judges evaluate; majority vote (2 out of 3 votes or highest score) determines winner
     responses.sort((a, b) => b.score - a.score);
-    const winnerId = responses[0].competitorId;
-    const winnerObj = competitors.find((c) => c.id === winnerId)!;
+    const winningResponse = responses[0];
+    if (!winningResponse) {
+      throw new AppError(500, 'INTERNAL_ERROR', 'Battle evaluation produced no responses.');
+    }
+    const winnerId = winningResponse.competitorId;
+    const winnerObj = competitors.find((c) => c.id === winnerId) ?? first;
 
     const result: BattleRoundResult = {
       battleId: `battle_${randomUUID()}`,
